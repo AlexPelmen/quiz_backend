@@ -80,6 +80,9 @@ type Album struct {
 
 // Track хранится даже при отсутствии доступной записи.
 type Track struct {
+	Live             bool       `json:"live"`
+	ReleaseYear      *int       `json:"release_year"`
+	AlbumName        *string    `json:"album_name"`
 	Status           string     `json:"status"`
 	MusicBrainzID    string     `json:"musicbrainz_id"`
 	ManualFields     []string   `json:"-"`
@@ -228,16 +231,17 @@ type Candidate struct {
 
 // Page задаёт ограничения выборки каталога.
 type Page struct {
-	Limit       int
-	Offset      int
-	ArtistID    *uuid.UUID
-	AlbumID     *uuid.UUID
-	TrackID     *uuid.UUID
-	AudioStatus string
-	FileType    string
-	Status      string
-	Tag         string
-	Name        string
-	Sort        string
-	Order       string
+	ExcludedFromQuiz *bool
+	Limit            int
+	Offset           int
+	ArtistID         *uuid.UUID
+	AlbumID          *uuid.UUID
+	TrackID          *uuid.UUID
+	AudioStatus      string
+	FileType         string
+	Status           string
+	Tag              string
+	Name             string
+	Sort             string
+	Order            string
 }

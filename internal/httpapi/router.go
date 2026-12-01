@@ -174,7 +174,18 @@ func requestID(c *gin.Context) (*uuid.UUID, error) {
 }
 
 func page(c *gin.Context) (domain.Page, error) {
-	p := domain.Page{Limit: 50, Status: c.Query("status"), AudioStatus: c.Query("audio_status"), FileType: c.Query("file_type"), Tag: c.Query("tag")}
+	p := domain.Page{
+		Limit: 50, Status: c.Query("status"), AudioStatus: c.Query("audio_status"),
+		FileType: c.Query("file_type"), Tag: c.Query("tag"),
+	}
+
+	if raw, present := c.GetQuery("excluded_from_quiz"); present {
+		if raw != "true" && raw != "false" {
+			return p, domain.ErrInvalid
+		}
+		excluded := raw == "true"
+		p.ExcludedFromQuiz = &excluded
+	}
 	for key, target := range map[string]*int{"limit": &p.Limit, "offset": &p.Offset} {
 		if raw := c.Query(key); raw != "" {
 			n, err := strconv.Atoi(raw)

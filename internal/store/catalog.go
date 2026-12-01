@@ -19,8 +19,9 @@ func (r ArtistRepository) List(ctx context.Context, p domain.Page) ([]domain.Art
 	return query[domain.Artist](ctx, r.db, `SELECT * FROM catalog_artists
 		WHERE ($3='' OR status=$3) AND ($4='' OR $4=ANY(tags))
 		AND ($5='' OR strpos(lower(name),lower($5))>0)
+		AND ($6::boolean IS NULL OR excluded_from_quiz=$6)
 		ORDER BY `+catalogOrder(p, "created_at DESC,id DESC")+` LIMIT $1 OFFSET $2`,
-		[]any{p.Limit, p.Offset, p.Status, p.Tag, p.Name})
+		[]any{p.Limit, p.Offset, p.Status, p.Tag, p.Name, p.ExcludedFromQuiz})
 }
 
 func catalogOrder(p domain.Page, fallback string) string {
@@ -47,12 +48,12 @@ func (r ArtistRepository) Get(ctx context.Context, id uuid.UUID) (domain.Artist,
 // Create добавляет исполнителя в очередь будущего запуска парсинга.
 func (r ArtistRepository) Create(ctx context.Context, a domain.Artist) (domain.Artist, error) {
 	err := execute(ctx, r.db, `INSERT INTO artists(id,name,tags,excluded_from_quiz,full_name,country,
-        artists,manual_fields,yt_plays,yt_subs,members_known,yt_music_url)
+        artists,manual_fields,yt_plays,yt_subs,members_known,yt_music_url,yt_music_id)
         VALUES($1,$2,COALESCE($3::text[],'{}'),$4,$5,$6,COALESCE($7::text[],'{}'),
-            COALESCE($8::text[],'{}'),$9,$10,$11,$12)`,
+            COALESCE($8::text[],'{}'),$9,$10,$11,$12,$13)`,
 		[]any{
 			a.ID, a.Name, a.Tags, a.ExcludedFromQuiz, a.FullName, a.Country, a.Artists, a.ManualFields,
-			a.YtPlays, a.YtSubs, a.MembersKnown, a.YTMusicURL,
+			a.YtPlays, a.YtSubs, a.MembersKnown, a.YTMusicURL, a.YTMusicID,
 		})
 	if err != nil {
 		return a, err
@@ -188,8 +189,9 @@ func (r ArtistRepository) Renew(ctx context.Context, id uuid.UUID, seconds int) 
 func (r ArtistRepository) Claim(ctx context.Context, seconds int, startedAt time.Time) (domain.Artist, error) {
 	id, err := one[struct{ ID uuid.UUID }](ctx, r.db, `UPDATE artists SET status='processing',
         lease_until=now()+make_interval(secs=>$1),updated_at=now()
-        WHERE id=(SELECT id FROM artists WHERE status='created' OR (status='errored' AND updated_at<$2)
-        OR (status='processing' AND lease_until<now()) ORDER BY created_at
+        WHERE id=(SELECT id FROM artists WHERE NOT excluded_from_quiz AND
+        (status='created' OR (status='errored' AND updated_at<$2)
+        OR (status='processing' AND lease_until<now())) ORDER BY created_at
         FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id`, []any{seconds, startedAt})
 	if err != nil {
 		return domain.Artist{}, err
@@ -407,7 +409,8 @@ func (r TrackRepository) Artists(ctx context.Context, id uuid.UUID) ([]domain.Ar
 }
 
 const trackColumns = `id,name,artist_id,album_id,tags,yt_plays,asked,guessed,excluded_from_quiz,
-    yt_music_id,music_brainz_id,genius_id,manual_fields,missing_fields,status,duration_seconds,created_at,updated_at`
+    yt_music_id,music_brainz_id,genius_id,manual_fields,missing_fields,status,duration_seconds,created_at,updated_at,
+    live,album_name,release_year`
 
 const primaryTrackArtist = `EXISTS (SELECT 1 FROM artist_to_track owner
     WHERE owner.track_id=catalog_tracks.id AND owner.artist_id=catalog_tracks.artist_id AND owner.is_primary)`
@@ -440,13 +443,13 @@ func (r TrackRepository) Get(ctx context.Context, id uuid.UUID) (domain.Track, e
 func (r TrackRepository) Create(ctx context.Context, t domain.Track) (domain.Track, error) {
 	err := execute(ctx, r.db, `WITH saved AS (
         INSERT INTO tracks(id,name,album_id,tags,genius_id,yt_music_id,music_brainz_id,yt_plays,
-            duration_seconds,manual_fields,excluded_from_quiz)
-        SELECT $1,$2,$4,COALESCE($5::text[],'{}'),$6,$7,$8,$9,$10,COALESCE($11::text[],'{}'),$12
+            duration_seconds,manual_fields,excluded_from_quiz,live,album_name,release_year)
+        SELECT $1,$2,$4,COALESCE($5::text[],'{}'),$6,$7,$8,$9,$10,COALESCE($11::text[],'{}'),$12,$13,$14,$15
         WHERE $4::uuid IS NULL OR EXISTS(SELECT 1 FROM artist_to_album WHERE album_id=$4 AND artist_id=$3)
         RETURNING id
     ) INSERT INTO artist_to_track(track_id,artist_id) SELECT id,$3 FROM saved`, []any{
 		t.ID, t.Name, t.ArtistID, t.AlbumID, t.Tags, t.GeniusID, t.YTMusicID, t.MusicBrainzID, t.YtPlays,
-		t.DurationSeconds, t.ManualFields, t.ExcludedFromQuiz,
+		t.DurationSeconds, t.ManualFields, t.ExcludedFromQuiz, t.Live, t.AlbumName, t.ReleaseYear,
 	})
 	if err != nil {
 		return t, err
@@ -529,8 +532,10 @@ func (r TrackRepository) importTrack(ctx context.Context, t domain.Track, fallba
 		err = execute(ctx, r.db, `UPDATE tracks SET album_id=COALESCE(album_id,$2),
             yt_plays=COALESCE(yt_plays,$3),duration_seconds=COALESCE(duration_seconds,$4),
             yt_music_id=COALESCE(yt_music_id,$5),genius_id=COALESCE(genius_id,$6),
-            music_brainz_id=COALESCE(NULLIF(music_brainz_id,''),$7),updated_at=now() WHERE id=$1`,
-			[]any{id, t.AlbumID, t.YtPlays, t.DurationSeconds, t.YTMusicID, t.GeniusID, t.MusicBrainzID})
+            music_brainz_id=COALESCE(NULLIF(music_brainz_id,''),$7),live=live OR $8,
+            album_name=COALESCE(album_name,$9),release_year=COALESCE(release_year,$10),updated_at=now() WHERE id=$1`,
+			[]any{id, t.AlbumID, t.YtPlays, t.DurationSeconds, t.YTMusicID, t.GeniusID, t.MusicBrainzID,
+				t.Live, t.AlbumName, t.ReleaseYear})
 	} else {
 		err = execute(ctx, r.db, `UPDATE tracks SET
         album_id=CASE WHEN 'album_id'=ANY(manual_fields) THEN album_id ELSE COALESCE($2,album_id) END,
@@ -538,8 +543,10 @@ func (r TrackRepository) importTrack(ctx context.Context, t domain.Track, fallba
         duration_seconds=CASE WHEN 'duration_seconds'=ANY(manual_fields) THEN duration_seconds
             ELSE COALESCE($4,duration_seconds) END,
         yt_music_id=COALESCE($5,yt_music_id),genius_id=COALESCE($6,genius_id),
-        music_brainz_id=COALESCE(NULLIF($7,''),music_brainz_id),updated_at=now() WHERE id=$1`,
-			[]any{id, t.AlbumID, t.YtPlays, t.DurationSeconds, t.YTMusicID, t.GeniusID, t.MusicBrainzID, fallbackPlays})
+        music_brainz_id=COALESCE(NULLIF($7,''),music_brainz_id),live=live OR $9,
+        album_name=COALESCE(album_name,$10),release_year=COALESCE(release_year,$11),updated_at=now() WHERE id=$1`,
+			[]any{id, t.AlbumID, t.YtPlays, t.DurationSeconds, t.YTMusicID, t.GeniusID, t.MusicBrainzID, fallbackPlays,
+				t.Live, t.AlbumName, t.ReleaseYear})
 	}
 	if err != nil {
 		return t, previous, err

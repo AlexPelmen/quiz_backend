@@ -72,7 +72,7 @@ const cleanupCandidates = `
                    WHERE ref.album_id=al.id AND NOT q.deleted)) AS protected
     FROM artist_album_shortlists s
     JOIN artists a ON a.id=s.artist_id AND a.status='parsed'
-    JOIN artist_to_album owner ON owner.artist_id=s.artist_id
+    JOIN artist_to_album owner ON owner.artist_id=s.artist_id AND owner.is_primary
     JOIN albums al ON al.id=owner.album_id
     WHERE NOT (al.id=ANY(s.album_ids))
       AND cardinality(s.album_ids)=1+(SELECT count(*) FROM unnest($1::bigint[]) AS threshold

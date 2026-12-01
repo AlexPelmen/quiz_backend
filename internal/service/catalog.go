@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -13,12 +14,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"devkeeper.com/quiz/internal/domain"
 	"devkeeper.com/quiz/internal/objectstorage"
+	"devkeeper.com/quiz/internal/source"
 	"devkeeper.com/quiz/internal/store"
 )
 
@@ -133,6 +136,7 @@ func (a *App) Delete(ctx context.Context, resource string, id uuid.UUID) error {
 
 // ArtistForm поддерживает создание и частичное обновление исполнителя.
 type ArtistForm struct {
+	IncludeExisting  bool      `json:"include_existing"`
 	Status           *string   `json:"status"`
 	Name             *string   `json:"name"`
 	Tags             *[]string `json:"tags"`
@@ -148,6 +152,25 @@ type ArtistForm struct {
 // SaveArtist создаёт исполнителя либо применяет непустые поля формы.
 func (a *App) SaveArtist(ctx context.Context, id *uuid.UUID, f ArtistForm) (domain.Artist, error) {
 	var result domain.Artist
+
+	if id != nil && f.IncludeExisting {
+		return result, domain.ErrInvalid
+	}
+
+	if id != nil && f.ExcludedFromQuiz != nil && f == (ArtistForm{ExcludedFromQuiz: f.ExcludedFromQuiz}) {
+		return a.setArtistQuizExclusion(ctx, *id, *f.ExcludedFromQuiz)
+	}
+
+	var ytID *string
+
+	if f.IncludeExisting && f.YTMusicURL != nil && strings.TrimSpace(*f.YTMusicURL) != "" {
+		link := strings.TrimSpace(*f.YTMusicURL)
+		var err error
+		ytID, err = a.artistIDFromURL(ctx, link)
+		if err != nil {
+			return result, err
+		}
+	}
 
 	err := a.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
 		if f.Status != nil && (id == nil || (*f.Status != "manual" && *f.Status != "created")) {
@@ -191,25 +214,115 @@ func (a *App) SaveArtist(ctx context.Context, id *uuid.UUID, f ArtistForm) (doma
 		}
 
 		var err error
-		if id == nil {
+
+		switch {
+		case f.IncludeExisting:
+			r.YTMusicID, r.ExcludedFromQuiz = ytID, false
+			result, err = includeOrCreateArtist(ctx, tx, r)
+		case id == nil:
 			result, err = tx.Artists.Create(ctx, r)
-		} else {
-			result, err = tx.Artists.Update(ctx, r)
-			if err == nil && f.Status != nil {
-				if err = tx.Artists.SetStatus(ctx, r.ID, *f.Status); err == nil {
-					result, err = tx.Artists.Get(ctx, r.ID)
-				}
-			} else if err == nil && f.YTMusicURL != nil && r.YTMusicID == nil && r.YTMusicURL != "" {
-				if err = tx.Artists.SetStatus(ctx, r.ID, "created"); err == nil {
-					result, err = tx.Artists.Get(ctx, r.ID)
-				}
-			}
+		default:
+			result, err = updateArtist(ctx, tx, r, f)
 		}
 
 		return err
 	})
 
 	return result, err
+}
+
+func (a *App) setArtistQuizExclusion(ctx context.Context, id uuid.UUID, excluded bool) (domain.Artist, error) {
+	var result domain.Artist
+
+	err := a.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
+		if err := tx.Artists.SetQuizExclusion(ctx, id, excluded); err != nil {
+			return err
+		}
+
+		var err error
+		result, err = tx.Artists.Get(ctx, id)
+
+		return err
+	})
+
+	return result, err
+}
+
+func includeOrCreateArtist(ctx context.Context, tx *store.UnitOfWork, artist domain.Artist) (domain.Artist, error) {
+	ytID := artist.YTMusicID
+	if ytID != nil {
+		if err := tx.Artists.LockYTIdentity(ctx, *ytID); err != nil {
+			return artist, err
+		}
+	}
+
+	existing, err := tx.Artists.FindIdentity(ctx, ytID, artist.Name)
+	if errors.Is(err, domain.ErrNotFound) {
+		return tx.Artists.Create(ctx, artist)
+	}
+
+	if err != nil {
+		return artist, err
+	}
+
+	id := existing.ID
+	if ytID != nil && existing.YTMusicID == nil {
+		if id, err = tx.Artists.ResolveYTIdentity(ctx, id, *ytID); err != nil {
+			return artist, err
+		}
+	}
+
+	if err := tx.Artists.SetQuizExclusion(ctx, id, false); err != nil {
+		return artist, err
+	}
+
+	return tx.Artists.Get(ctx, id)
+}
+
+func updateArtist(ctx context.Context, tx *store.UnitOfWork, artist domain.Artist, form ArtistForm) (domain.Artist, error) {
+	result, err := tx.Artists.Update(ctx, artist)
+	if err != nil {
+		return result, err
+	}
+
+	status := form.Status
+	if status == nil && form.YTMusicURL != nil && artist.YTMusicID == nil && artist.YTMusicURL != "" {
+		newStatus := "created"
+		status = &newStatus
+	}
+
+	if status == nil {
+		return result, nil
+	}
+
+	if err = tx.Artists.SetStatus(ctx, artist.ID, *status); err != nil {
+		return result, err
+	}
+
+	return tx.Artists.Get(ctx, artist.ID)
+}
+
+func (a *App) artistIDFromURL(ctx context.Context, link string) (*string, error) {
+	if err := validateYTArtistURL(link); err != nil {
+		return nil, err
+	}
+	if _, id, ok := strings.Cut(strings.TrimSuffix(link, "/"), "/channel/"); ok {
+		return &id, nil
+	}
+	settings, err := a.uow.Settings.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, time.Duration(settings.HTTPTimeoutSeconds)*time.Second)
+	defer cancel()
+	data, err := source.YTMusicRequest(requestCtx, settings, "resolve_artist_url", link, domain.Artist{}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("не удалось определить исполнителя по ссылке: %w", err)
+	}
+	if data.YTMusicID == nil {
+		return nil, fmt.Errorf("%w: ссылка не ведёт на исполнителя YouTube Music", domain.ErrInvalid)
+	}
+	return data.YTMusicID, nil
 }
 
 var ytArtistPath = regexp.MustCompile(`^/(@[\pL\pN_.-]+|channel/UC[A-Za-z0-9_-]{22})/?$`)
@@ -552,7 +665,7 @@ func (a *App) StartParsing(ctx context.Context, refresh bool) (domain.ParseRun, 
 // StartProviderParsing создаёт запуск одного поставщика данных.
 func (a *App) StartProviderParsing(ctx context.Context, provider string) (domain.ParseRun, error) {
 	switch provider {
-	case "yt_music", "musicbrainz":
+	case "yt_music", "musicbrainz", "yt_music_metadata":
 	case "genius":
 		if a.token == "" {
 			return domain.ParseRun{}, fmt.Errorf("%w: для Genius нужен GENIUS_ACCESS_TOKEN", domain.ErrInvalid)

@@ -136,6 +136,9 @@ func (p *providerParser) albumIndex(album source.Album) (int, bool) {
 }
 
 func (p *providerParser) saveAlbum(ctx context.Context, tx *store.UnitOfWork, album source.Album) error {
+	if analyzeCatalogTitle(album.Name).excluded {
+		return nil
+	}
 	index, ambiguous := p.albumIndex(album)
 	if ambiguous {
 		p.event(ctx, "Альбом", "Неоднозначное совпадение: "+album.Name)
@@ -147,6 +150,7 @@ func (p *providerParser) saveAlbum(ctx context.Context, tx *store.UnitOfWork, al
 	} else if len(p.albums) >= domain.AlbumImportLimit(p.artist.YtSubs) || !source.IsStudioAlbum(album) {
 		return nil
 	}
+	title := album.Name
 	album.Name = firstKnown(old.Name, album.Name)
 	data := domain.Album{ID: uuid.New(), ArtistID: p.artist.ID, Name: album.Name, GeniusID: optionalID(album.ID),
 		YTMusicID: album.YTMusicID, MusicBrainzID: album.MusicBrainzID, ReleaseDate: album.ReleaseDate, SourceYtPlays: album.YtPlays}
@@ -164,6 +168,9 @@ func (p *providerParser) saveAlbum(ctx context.Context, tx *store.UnitOfWork, al
 	}
 	saved, err := tx.Albums.Fill(ctx, data)
 	if err != nil {
+		return err
+	}
+	if err = p.linkCredits(ctx, tx, p.artist, album.Artists, tx.Albums.AddCoartist, saved.ID, title); err != nil {
 		return err
 	}
 	if index >= 0 {
@@ -194,6 +201,10 @@ func (p *providerParser) asSourceTrack(t domain.Track) source.Song {
 }
 
 func (p *providerParser) saveTrack(ctx context.Context, tx *store.UnitOfWork, song source.Song) error {
+	title := analyzeCatalogTitle(song.Title)
+	if title.excluded {
+		return nil
+	}
 	known := make([]source.Song, 0, len(p.tracks))
 	for _, track := range p.tracks {
 		known = append(known, p.asSourceTrack(track.Track))
@@ -207,7 +218,8 @@ func (p *providerParser) saveTrack(ctx context.Context, tx *store.UnitOfWork, so
 	if index >= 0 {
 		old = p.tracks[index].Track
 	} else if slices.ContainsFunc(p.tracks, func(track domain.TrackWithStatus) bool {
-		return trackTitleKey(song.Title) != "" && trackTitleKey(track.Name) == trackTitleKey(song.Title)
+		return !analyzeCatalogTitle(track.Name).excluded && trackTitleKey(song.Title) != "" &&
+			trackTitleKey(track.Name) == trackTitleKey(song.Title)
 	}) {
 		return nil
 	} else if song.Title == "" || (!p.rankedTracks && len(p.tracks) >= ParseTrackLimit(p.artist.YtSubs)) {
@@ -215,14 +227,18 @@ func (p *providerParser) saveTrack(ctx context.Context, tx *store.UnitOfWork, so
 	}
 	data := domain.Track{ID: uuid.New(), ArtistID: p.artist.ID, Name: firstKnown(old.Name, song.Title),
 		GeniusID: optionalID(song.ID), YTMusicID: song.YTMusicID, MusicBrainzID: song.MusicBrainzID,
-		YtPlays: song.YtPlays, DurationSeconds: song.Duration}
-	if song.Album != nil {
+		YtPlays: song.YtPlays, DurationSeconds: song.Duration, Live: title.live,
+		AlbumName: song.AlbumName, ReleaseYear: song.ReleaseYear}
+	if song.Album != nil && p.run.Provider != "yt_music" {
 		if i, _ := p.albumIndex(*song.Album); i >= 0 {
 			data.AlbumID = &p.albums[i].ID
 		}
 	}
 	saved, previous, err := tx.Tracks.Fill(ctx, data)
 	if err != nil {
+		return err
+	}
+	if err = p.linkCredits(ctx, tx, p.artist, song.Artists, tx.Tracks.AddCoartist, saved.ID, song.Title); err != nil {
 		return err
 	}
 	if p.rankedTracks && song.YtPlays != nil && saved.YTMusicID != nil && song.YTMusicID != nil && *saved.YTMusicID == *song.YTMusicID {
@@ -251,7 +267,8 @@ func (p *providerParser) saveTrack(ctx context.Context, tx *store.UnitOfWork, so
 	p.run.Fields += newFields(created, previous.AlbumID == nil && saved.AlbumID != nil,
 		previous.GeniusID == nil && saved.GeniusID != nil, previous.YTMusicID == nil && saved.YTMusicID != nil,
 		previous.MusicBrainzID == "" && saved.MusicBrainzID != "", previous.YtPlays == nil && saved.YtPlays != nil,
-		previous.DurationSeconds == nil && saved.DurationSeconds != nil)
+		previous.DurationSeconds == nil && saved.DurationSeconds != nil, !previous.Live && saved.Live,
+		previous.AlbumName == nil && saved.AlbumName != nil, previous.ReleaseYear == nil && saved.ReleaseYear != nil)
 	return nil
 }
 

@@ -1,15 +1,18 @@
 package service
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"devkeeper.com/quiz/internal/domain"
 	"devkeeper.com/quiz/internal/source"
+	"devkeeper.com/quiz/internal/store"
 )
 
 func (p *providerParser) yt(ctx context.Context, label, op, key string, id uuid.UUID, tracks ...source.Song) (source.Catalog, bool, error) {
@@ -29,29 +32,56 @@ func (p *providerParser) needsYTAlbums() bool {
 		}))
 }
 
+func (p *providerParser) lookupYTIdentity(ctx context.Context) error {
+	label, operation, key := "Поиск ID исполнителя", "search_artist", ""
+	if p.artist.YTMusicURL != "" {
+		label, operation, key = "Ссылка на YouTube Music", "resolve_artist_url", p.artist.YTMusicURL
+	}
+	var ytID *string
+	if _, channelID, ok := strings.Cut(strings.TrimSuffix(key, "/"), "/channel/"); ok && ytArtistID.MatchString(channelID) {
+		ytID = &channelID
+	} else {
+		data, found, err := p.yt(ctx, label, operation, key, p.artist.ID)
+		if err != nil || !found {
+			return err
+		}
+		ytID = data.YTMusicID
+	}
+	if ytID == nil {
+		message := "YouTube Music не вернул ID исполнителя"
+		p.event(ctx, label, message)
+		if p.artist.ExcludedFromQuiz {
+			p.issues = append(p.issues, message)
+		}
+		return nil
+	}
+	var saved uuid.UUID
+	err := p.app.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
+		var resolveErr error
+		saved, resolveErr = tx.Artists.ResolveYTIdentity(ctx, p.artist.ID, *ytID)
+		if resolveErr != nil || saved == p.artist.ID {
+			return resolveErr
+		}
+		return tx.Runs.AddEvent(ctx, p.run.ID, store.ParseEvent{
+			Artist: p.artist.Name, Stage: "Мердж исполнителей",
+			Message: fmt.Sprintf("YouTube Music %s: %s → %s", *ytID, p.artist.ID, saved),
+		})
+	})
+	if err != nil {
+		return err
+	}
+	if saved != p.artist.ID {
+		p.merged = true
+	} else {
+		p.artist.YTMusicID = ytID
+		p.run.Fields++
+	}
+	return nil
+}
+
 func (p *providerParser) youtube(ctx context.Context) error {
 	needTracks := p.needsList("tracks", len(p.tracks), ParseTrackLimit(p.artist.YtSubs))
 	needRanked := !slices.Contains(p.lists, "tracks_ranked_20")
-	if p.artist.YTMusicID == nil {
-		label, operation, key := "Поиск ID исполнителя", "search_artist", ""
-		if p.artist.YTMusicURL != "" {
-			label, operation, key = "Ссылка на YouTube Music", "resolve_artist_url", p.artist.YTMusicURL
-		}
-		data, ok, err := p.yt(ctx, label, operation, key, p.artist.ID)
-		if err != nil {
-			return err
-		}
-		if ok {
-			if data.YTMusicID == nil {
-				p.event(ctx, "Поиск ID исполнителя", "Нет совпадений по названию")
-			}
-			if data.YTMusicID != nil {
-				if err = p.save(ctx, source.Catalog{YTMusicID: data.YTMusicID}, source.Enrichment{}); err != nil {
-					return err
-				}
-			}
-		}
-	}
 	if p.artist.YTMusicID != nil && (p.needsYTAlbums() || needTracks || needRanked || p.artist.YtSubs == nil ||
 		p.artist.YtPlays == nil || p.artist.FullName == "" || slices.Contains(p.artist.MissingFields, "logo")) {
 		if err := p.youtubeArtist(ctx); err != nil {
@@ -117,8 +147,8 @@ func (p *providerParser) youtubeArtist(ctx context.Context) error {
 	if err != nil || !ok {
 		return err
 	}
-	albums, tracks := data.Albums, data.Tracks
-	data.Albums = nil
+	albums, artistTracks := data.Albums, data.Tracks
+	data.Albums, data.Tracks = nil, nil
 	oldLimit := domain.AlbumImportLimit(p.artist.YtSubs)
 	if err = p.save(ctx, data, source.Enrichment{}); err != nil {
 		return err
@@ -130,88 +160,155 @@ func (p *providerParser) youtubeArtist(ctx context.Context) error {
 			return err
 		}
 	}
-	if p.needsYTAlbums() {
-		albumsComplete := true
-		rankedAlbums := false
-		if data.AlbumBrowseID != "" && data.AlbumParams != "" {
-			ranked, ok, queryErr := p.yt(ctx, "Популярные альбомы", "albums", data.AlbumBrowseID+"\n"+data.AlbumParams, p.artist.ID)
-			if ok && len(ranked.Albums) > 0 {
-				albums = ranked.Albums
-				rankedAlbums = true
-			}
-			if queryErr != nil {
-				return errors.Join(queryErr, p.save(ctx, source.Catalog{Albums: albums}, source.Enrichment{}))
-			}
-			albumsComplete = ok
+	cursor := ""
+	albumsComplete, rankedAlbums := true, false
+	if data.AlbumBrowseID != "" && data.AlbumParams != "" {
+		page, found, queryErr := p.yt(ctx, "Популярные альбомы", "albums_page",
+			data.AlbumBrowseID+"\n"+data.AlbumParams, p.artist.ID)
+		if queryErr != nil {
+			return queryErr
 		}
-		var lists []string
-		if albumsComplete {
-			lists = append(lists, "albums")
+		if found {
+			albums, cursor, rankedAlbums = page.Albums, page.AlbumContinuation, page.AlbumsRanked
 		}
-		if err = p.save(ctx, source.Catalog{Albums: albums}, source.Enrichment{}, lists...); err != nil {
-			return err
-		}
-		if rankedAlbums {
-			var shortlist []uuid.UUID
-			for _, album := range pickStudioAlbums(albums, nil, albumLimit) {
-				if index, _ := p.albumIndex(album); index >= 0 {
-					shortlist = append(shortlist, p.albums[index].ID)
-				}
-			}
-			if len(shortlist) == albumLimit {
-				if err = p.app.uow.Albums.SaveShortlist(ctx, p.artist.ID, shortlist); err != nil {
-					return err
-				}
-			}
-		}
-	} else {
-		// Уже заполненная подборка всё ещё может дать метаданные известных релизов.
-		if err = p.save(ctx, source.Catalog{Albums: albums}, source.Enrichment{}); err != nil {
-			return err
-		}
+		albumsComplete = found
 	}
-	if !slices.Contains(p.lists, "tracks_ranked_20") {
-		if data.TopSongsPlaylist != "" {
-			playlist, ok, queryErr := p.yt(ctx, "Популярные треки", "playlist", data.TopSongsPlaylist, p.artist.ID)
-			if queryErr != nil || !ok {
-				return queryErr
-			}
-			tracks = playlist.Tracks
-		} else {
-			if slices.ContainsFunc(tracks, func(track source.Song) bool { return track.YtPlays == nil }) {
-				p.issues = append(p.issues, "Популярные треки: прослушивания недоступны")
-				return nil
-			}
-			slices.SortStableFunc(tracks, func(a, b source.Song) int {
-				if *a.YtPlays > *b.YtPlays {
-					return -1
-				}
-				if *a.YtPlays < *b.YtPlays {
-					return 1
-				}
-				return 0
-			})
-		}
-		if len(tracks) == 0 {
-			p.event(ctx, "Популярные треки", "YouTube Music не вернул треки для отбора")
-			return p.save(ctx, source.Catalog{}, source.Enrichment{}, "tracks", "tracks_ranked_20")
-		}
-		p.rankedCandidates = tracks
-		tracks = uniqueTrackTitles(tracks)
-		tracks = slices.DeleteFunc(tracks, func(song source.Song) bool {
-			return slices.ContainsFunc(p.tracks, func(track domain.TrackWithStatus) bool {
-				return trackTitleKey(song.Title) != "" && trackTitleKey(track.Name) == trackTitleKey(song.Title) &&
-					(track.YTMusicID == nil || song.YTMusicID == nil || *track.YTMusicID != *song.YTMusicID)
-			})
-		})
-		tracks = tracks[:min(len(tracks), ParseTrackLimit(p.artist.YtSubs))]
-		p.rankedTracks = true
-		err = p.save(ctx, source.Catalog{Tracks: tracks}, source.Enrichment{}, "tracks", "tracks_ranked_20")
-		p.rankedTracks = false
-		p.rankedCandidates = nil
+
+	tracks, rankedTracks, err := p.selectYouTubeTracks(ctx, artistTracks, data.TopSongsPlaylist)
+	if err != nil {
 		return err
 	}
+
+	albums, moreComplete, err := readYTReleasePages(tracks, albums, cursor, func(page int, cursor string) (source.Catalog, bool, error) {
+		return p.yt(ctx, fmt.Sprintf("Популярные альбомы · страница %d", page), "albums_next", cursor, p.artist.ID)
+	})
+	if err != nil {
+		return err
+	}
+	albumsComplete = albumsComplete && moreComplete
+
+	needAlbums := p.needsYTAlbums()
+	selected := pickStudioAlbums(albums, nil, albumLimit)
+	for _, album := range albums {
+		if i, _ := p.albumIndex(album); i >= 0 && !slices.ContainsFunc(selected, func(other source.Album) bool {
+			return source.SameAlbum(album, other)
+		}) {
+			selected = append(selected, album)
+		}
+	}
+	var lists []string
+	if needAlbums && albumsComplete {
+		lists = append(lists, "albums")
+	}
+	if rankedTracks {
+		lists = append(lists, "tracks", "tracks_ranked_20")
+	}
+	p.rankedTracks = rankedTracks
+	err = p.save(ctx, source.Catalog{Albums: selected, Tracks: tracks}, source.Enrichment{}, lists...)
+	p.rankedTracks, p.rankedCandidates = false, nil
+	if err != nil {
+		return err
+	}
+	if needAlbums && albumsComplete && rankedAlbums {
+		var shortlist []uuid.UUID
+		for _, album := range pickStudioAlbums(albums, nil, albumLimit) {
+			if i, _ := p.albumIndex(album); i >= 0 {
+				shortlist = append(shortlist, p.albums[i].ID)
+			}
+		}
+		if len(shortlist) == albumLimit {
+			return p.app.uow.Albums.SaveShortlist(ctx, p.artist.ID, shortlist)
+		}
+	}
 	return nil
+}
+
+func (p *providerParser) selectYouTubeTracks(ctx context.Context, artistTracks []source.Song, playlistID string) ([]source.Song, bool, error) {
+	skip := func(song source.Song) bool { return analyzeCatalogTitle(song.Title).excluded }
+	artistTracks = slices.DeleteFunc(artistTracks, skip)
+	tracks := artistTracks
+	ranked := !slices.Contains(p.lists, "tracks_ranked_20")
+
+	if ranked && playlistID != "" {
+		playlist, found, err := p.yt(ctx, "Популярные треки", "playlist", playlistID, p.artist.ID)
+		if err != nil {
+			return nil, false, err
+		}
+
+		ranked = found
+		if found {
+			tracks = slices.DeleteFunc(playlist.Tracks, skip)
+		}
+	}
+
+	if ranked && slices.ContainsFunc(tracks, func(track source.Song) bool { return track.YtPlays == nil }) {
+		p.issues = append(p.issues, "Популярные треки: прослушивания недоступны")
+		ranked, tracks = false, artistTracks
+	}
+
+	if ranked {
+		slices.SortStableFunc(tracks, func(a, b source.Song) int { return cmp.Compare(*b.YtPlays, *a.YtPlays) })
+		p.rankedCandidates = slices.Clone(tracks)
+	}
+
+	tracks = slices.DeleteFunc(uniqueTrackTitles(tracks), func(song source.Song) bool {
+		key := trackTitleKey(song.Title)
+		return key != "" && slices.ContainsFunc(p.tracks, func(track domain.TrackWithStatus) bool {
+			return !analyzeCatalogTitle(track.Name).excluded && trackTitleKey(track.Name) == key &&
+				(track.YTMusicID == nil || song.YTMusicID == nil || *track.YTMusicID != *song.YTMusicID)
+		})
+	})
+
+	return tracks[:min(len(tracks), ParseTrackLimit(p.artist.YtSubs))], ranked, nil
+}
+
+func readYTReleasePages(tracks []source.Song, albums []source.Album, cursor string,
+	next func(page int, cursor string) (source.Catalog, bool, error),
+) ([]source.Album, bool, error) {
+	for page := 2; ; page++ {
+		if !fillTrackReleases(tracks, albums) || cursor == "" || page > 3 {
+			return albums, true, nil
+		}
+
+		more, ok, err := next(page, cursor)
+		if !ok || err != nil {
+			return albums, false, err
+		}
+
+		albums, cursor = append(albums, more.Albums...), more.AlbumContinuation
+	}
+}
+
+func fillTrackReleases(tracks []source.Song, albums []source.Album) bool {
+	missing := false
+	for i := range tracks {
+		song := &tracks[i]
+		if song.Album == nil || song.Album.YTMusicID == nil || song.AlbumName != nil {
+			continue
+		}
+		index := slices.IndexFunc(albums, func(album source.Album) bool {
+			return album.YTMusicID != nil && *album.YTMusicID == *song.Album.YTMusicID
+		})
+		if index < 0 {
+			missing = true
+			continue
+		}
+		song.AlbumName, song.ReleaseYear = releaseFields(albums[index])
+	}
+	return missing
+}
+
+func releaseFields(album source.Album) (*string, *int) {
+	name := strings.TrimSpace(album.Name)
+	if name == "" {
+		return nil, nil
+	}
+	yearText, _, _ := strings.Cut(strings.TrimSpace(album.ReleaseDate), "-")
+	year, err := strconv.Atoi(yearText)
+	if err != nil || len(yearText) != 4 || year <= 0 {
+		return &name, nil
+	}
+	return &name, &year
 }
 
 func (p *providerParser) parseGenius(ctx context.Context) error {

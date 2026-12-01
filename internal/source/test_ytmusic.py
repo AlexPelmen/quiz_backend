@@ -86,7 +86,7 @@ class RankedSongsTest(unittest.TestCase):
         module.playlist_play_counts(response, counts)
         self.assertEqual(counts, {"holiday": 11000000})
 
-    def test_first_twenty_are_ranked_by_music_plays(self):
+    def test_first_twenty_keep_music_plays_for_catalog_ranking(self):
         class Client:
             def get_playlist(self, key, limit):
                 self.limit = limit
@@ -94,15 +94,32 @@ class RankedSongsTest(unittest.TestCase):
         client = Client()
         result = module.parse_request(client, {"operation": "playlist", "key": "id", "name": "artist"})
         self.assertEqual(client.limit, 20)
-        self.assertEqual([row["yt_plays"] for row in result["tracks"][:3]], [19, 18, 17])
+        self.assertEqual([row["yt_plays"] for row in result["tracks"][:3]], [0, 1, 2])
         self.assertEqual(len(result["tracks"]), 20)
 
-    def test_unknown_counts_are_not_ranked(self):
+    def test_missing_counts_can_be_filtered_before_ranking(self):
         class Client:
             def get_playlist(self, key, limit):
                 return {"tracks": [{"videoId": "id", "title": "song"}]}
-        with self.assertRaises(ValueError):
-            module.parse_request(Client(), {"operation": "playlist", "key": "id", "name": "artist"})
+        data = module.parse_request(Client(), {"operation": "playlist", "key": "id", "name": "artist"})
+        self.assertIsNone(data["tracks"][0]["yt_plays"])
+
+    def test_metadata_uses_exact_video_and_keeps_structured_credits(self):
+        class Client:
+            def get_watch_playlist(self, videoId, limit):
+                return {"tracks": [
+                    {"videoId": "related", "title": "Similar song", "artists": [{"name": "Other"}]},
+                    {"videoId": videoId, "title": "Song", "artists": [{"name": "Guest", "id": "UC"}],
+                     "album": {"id": "MPREb_release"}},
+                ]}
+        data = module.parse_request(Client(), {"operation": "track_metadata", "key": "video", "name": "artist"})
+        self.assertEqual(len(data["tracks"]), 1)
+        self.assertEqual(data["tracks"][0]["artists"], [{"name": "Guest", "id": "UC"}])
+        self.assertEqual(data["tracks"][0]["album"]["yt_music_id"], "MPREb_release")
+
+    def test_album_page_is_not_truncated(self):
+        page = [{"browseId": str(i), "title": f"Release {i}", "year": 2000 + i} for i in range(31)]
+        self.assertEqual(len(module.parse_albums(page)), len(page))
 
 
 if __name__ == "__main__":

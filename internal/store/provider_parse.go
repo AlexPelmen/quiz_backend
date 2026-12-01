@@ -12,11 +12,12 @@ import (
 // ClaimProvider забирает исполнителя и обрабатывает его не чаще раза за прогон.
 func (r ArtistRepository) ClaimProvider(ctx context.Context, seconds int, startedAt time.Time, provider string) (domain.Artist, error) {
 	id, err := one[struct{ ID uuid.UUID }](ctx, r.db, `UPDATE artists SET status='processing',
-        provider_parsed=true,lease_until=now()+make_interval(secs=>$1),updated_at=now() WHERE id=(
+        provider_parsed=provider_parsed OR NOT excluded_from_quiz,
+        lease_until=now()+make_interval(secs=>$1),updated_at=now() WHERE id=(
         SELECT a.id FROM artists a JOIN catalog_artists c ON c.id=a.id
         CROSS JOIN LATERAL (SELECT 1+count(*) AS n FROM unnest($4::bigint[]) AS threshold
             WHERE threshold<=a.yt_subs) AS album_limit
-        WHERE (a.status='processing' AND a.lease_until<now()) OR (a.updated_at <= $2 AND (
+        WHERE (NOT a.excluded_from_quiz AND ((a.status='processing' AND a.lease_until<now()) OR (a.updated_at <= $2 AND (
             a.status IN ('created','error','errored') OR
             (a.status IN ('partial','parsed') AND (($3='yt_music' AND a.yt_music_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM artist_provider_lists WHERE artist_id=a.id AND provider='yt_music' AND kind='tracks_ranked_20'
@@ -30,6 +31,9 @@ func (r ArtistRepository) ClaimProvider(ctx context.Context, seconds int, starte
                 AND NOT EXISTS (SELECT 1 FROM artist_provider_lists
                     WHERE artist_id=a.id AND provider=$3 AND kind='albums' AND artist_provider_lists.album_limit>=album_limit.n)
             )))
+        )))) OR (a.excluded_from_quiz AND $3='yt_music' AND (
+            (a.status='processing' AND a.lease_until<now()) OR
+            (a.yt_music_id IS NULL AND a.updated_at <= $2 AND a.status IN ('created','error','errored'))
         ))
         ORDER BY CASE WHEN a.status='created' THEN 1 ELSE 0 END,a.created_at,a.id
         FOR UPDATE OF a SKIP LOCKED LIMIT 1) RETURNING id`, []any{seconds, startedAt, provider, domain.AlbumSubscriberThresholds()})

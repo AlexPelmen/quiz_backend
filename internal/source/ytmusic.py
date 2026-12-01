@@ -348,10 +348,10 @@ def parse_songs(rows):
         if not video or not title:
             continue
         song = {"yt_music_id": video, "title": title, "duration_seconds": duration(row),
-                "yt_plays": plays_for(row)}
+                "yt_plays": plays_for(row), "artists": row.get("artists") or []}
         release = row.get("album")
-        if isinstance(release, dict) and release.get("name"):
-            song["album"] = {"yt_music_id": release.get("id"), "name": release["name"]}
+        if isinstance(release, dict) and (release.get("name") or release.get("id")):
+            song["album"] = {"yt_music_id": release.get("id"), "name": release.get("name") or ""}
         elif isinstance(release, str) and release:
             song["album"] = {"name": release}
         result.append(song)
@@ -360,8 +360,61 @@ def parse_songs(rows):
 
 def parse_albums(rows):
     return [{"yt_music_id": row["browseId"], "name": row["title"], "type": row.get("type") or "",
-             "cover_art_url": thumbnail(row), "release_date": str(row.get("year") or "")}
-            for row in rows[:20] if row.get("browseId") and row.get("title")]
+             "cover_art_url": thumbnail(row), "release_date": str(row.get("year") or ""),
+             "artists": row.get("artists") or []}
+            for row in rows if row.get("browseId") and row.get("title")]
+
+
+def artist_album_page(yt, key, continuation=False):
+    from ytmusicapi.continuations import get_continuation_contents, get_continuation_params, get_reloadable_continuation_params
+    from ytmusicapi.navigation import (
+        CAROUSEL_CONTENTS, CONTENT, GRID, GRID_ITEMS, HEADER_SIDE, MULTI_SELECT, SECTION, SECTION_LIST_CONTINUATION,
+        SECTION_LIST_ITEM, SINGLE_COLUMN_TAB, TITLE_TEXT, nav,
+    )
+    from ytmusicapi.parsers.library import parse_albums as parse_rows
+
+    browse_id, params, *cursor = key.split("\n", 2)
+    body = {"browseId": browse_id, "params": params}
+    ranked = False
+    if continuation:
+        response = yt._send_request("browse", body, cursor[0])
+        grid = nav(response, ["continuationContents", "gridContinuation"], True)
+        if grid is None:
+            raise ValueError("страница продолжения дискографии недоступна")
+        rows = get_continuation_contents(grid, parse_rows)
+    else:
+        response = yt._send_request("browse", body)
+        sort_options = nav(response, SINGLE_COLUMN_TAB + SECTION + HEADER_SIDE +
+                           ["endItems", 0, "musicSortFilterButtonRenderer", "menu", "musicMultiSelectMenuRenderer", "options"],
+                           True) or []
+        section = None
+        for option in sort_options:
+            if (nav(option, MULTI_SELECT + TITLE_TEXT, True) or "").lower() == "popularity":
+                section = nav(option, [*MULTI_SELECT, "selectedCommand", "commandExecutorCommand", "commands", -1,
+                                       "browseSectionListReloadEndpoint"], True)
+                break
+        if section:
+            ranked = True
+            query = get_reloadable_continuation_params({"continuations": [section["continuation"]]})
+            response = yt._send_request("browse", body, query)
+            results = nav(response, SECTION_LIST_CONTINUATION + CONTENT)
+        else:
+            results = nav(response, SINGLE_COLUMN_TAB + SECTION_LIST_ITEM)
+        rows = parse_rows(nav(results, GRID_ITEMS, True) or nav(results, CAROUSEL_CONTENTS))
+        grid = nav(results, GRID, True) or {}
+
+    next_page = ""
+    if grid.get("continuations"):
+        next_page = f"{browse_id}\n{params}\n{get_continuation_params(grid)}"
+    return {"albums": parse_albums(rows), "album_continuation": next_page, "albums_ranked": ranked}
+
+
+def album_details(album, key):
+    tracks = parse_songs(album.get("tracks") or [])
+    plays = max((row["yt_plays"] for row in tracks if row["yt_plays"] is not None), default=None)
+    return {"albums": [{"yt_music_id": key, "name": album.get("title") or "", "type": album.get("type") or "",
+                        "release_date": str(album.get("year") or ""), "cover_art_url": thumbnail(album),
+                        "artists": album.get("artists") or [], "yt_plays": plays}], "tracks": tracks}
 
 
 def parse_request(yt, lookup):
@@ -389,23 +442,25 @@ def parse_request(yt, lookup):
                 "albums": parse_albums(albums.get("results") or []),
                 "tracks": parse_songs(songs.get("results") or []),
                 "top_songs_playlist": (songs.get("browseId") or "").removeprefix("VL")}
-    if operation == "albums":
-        browse_id, params = key.split("\n", 1)
-        return {"albums": parse_albums(yt.get_artist_albums(browse_id, params, limit=20, order="Popularity"))}
+    if operation in ("albums_page", "albums_next"):
+        return artist_album_page(yt, key, continuation=operation == "albums_next")
     if operation == "playlist":
         tracks = parse_songs((yt.get_playlist(key, limit=20).get("tracks") or [])[:20])
         tracks = list({track["yt_music_id"]: track for track in reversed(tracks)}.values())[::-1]
-        if any(track["yt_plays"] is None for track in tracks):
-            raise ValueError("прослушивания первых 20 треков недоступны")
-        tracks.sort(key=lambda track: track["yt_plays"], reverse=True)
         return {"tracks": tracks}
     if operation == "album":
-        album = yt.get_album(key)
-        tracks = parse_songs(album.get("tracks") or [])
-        plays = max((row["yt_plays"] for row in tracks if row["yt_plays"] is not None), default=None)
-        return {"albums": [{"yt_music_id": key, "name": album.get("title") or "",
-                            "release_date": str(album.get("year") or ""), "cover_art_url": thumbnail(album),
-                            "yt_plays": plays}], "tracks": tracks}
+        return album_details(yt.get_album(key), key)
+    if operation == "track_metadata":
+        rows = yt.get_watch_playlist(videoId=key, limit=1).get("tracks") or []
+        return {"tracks": parse_songs([row for row in rows if row.get("videoId") == key][:1])}
+    if operation == "search_album":
+        rows = yt.search(f'{name} {key}', filter="albums", limit=8)
+        matches = {row["browseId"]: row for row in rows if row.get("browseId")
+                   and normalized(row.get("title") or "") == normalized(key)
+                   and any(normalized(a.get("name") or "") == normalized(name)
+                           or lookup.get("artist_id") and a.get("id") == lookup["artist_id"]
+                           for a in row.get("artists") or [])}
+        return {"albums": parse_albums(matches.values())} if len(matches) == 1 else {}
     if operation == "song":
         row = yt.get_song(key).get("videoDetails") or {}
         return {"tracks": [{"yt_music_id": key, "title": row.get("title") or "",

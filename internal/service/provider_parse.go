@@ -27,6 +27,7 @@ type providerParser struct {
 	albums           []domain.Album
 	tracks           []domain.TrackWithStatus
 	rankedTracks     bool
+	merged           bool
 	rankedCandidates []source.Song
 	lists            []string
 	issues           []string
@@ -50,7 +51,12 @@ func (a *App) runProvider(ctx context.Context, run domain.ParseRun, settings dom
 		p.mb.UseParserRetries()
 	}
 	p.event(ctx, "Запуск", run.Provider)
-	err := p.process(ctx)
+	var err error
+	if run.Provider == "yt_music_metadata" {
+		err = p.processMetadata(ctx)
+	} else {
+		err = p.process(ctx)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -87,22 +93,9 @@ func (p *providerParser) process(ctx context.Context) error {
 			return err
 		}
 		p.issues = nil
+		p.merged = false
 		artistCtx, cancel := context.WithTimeout(ctx, time.Duration(p.settings.TaskTimeoutSeconds)*time.Second)
-		p.lists, err = p.app.uow.Artists.ProviderLists(artistCtx, p.artist.ID, p.run.Provider, domain.AlbumImportLimit(p.artist.YtSubs))
-		if err == nil {
-			err = p.loadRows(artistCtx)
-		}
-		if err == nil {
-			p.event(artistCtx, "Исполнитель", "Начали обработку")
-			switch p.run.Provider {
-			case "yt_music":
-				err = p.youtube(artistCtx)
-			case "genius":
-				err = p.parseGenius(artistCtx)
-			case "musicbrainz":
-				err = p.parseMusicBrainz(artistCtx)
-			}
-		}
+		err = p.processArtist(artistCtx)
 		timedOut := errors.Is(artistCtx.Err(), context.DeadlineExceeded)
 		cancel()
 		if ctx.Err() != nil {
@@ -123,8 +116,17 @@ func (p *providerParser) process(ctx context.Context) error {
 			p.run.Failed++
 		}
 		finishErr := p.app.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
-			if err := tx.Artists.FinishProvider(ctx, p.artist.ID, strings.Join(p.issues, " | ")); err != nil {
-				return err
+			message := strings.Join(p.issues, " | ")
+			switch {
+			case p.merged:
+			case p.artist.ExcludedFromQuiz:
+				if err := tx.Artists.FinishYTIdentity(ctx, p.artist.ID, message); err != nil {
+					return err
+				}
+			default:
+				if err := tx.Artists.FinishProvider(ctx, p.artist.ID, message); err != nil {
+					return err
+				}
 			}
 			return tx.Runs.SaveProviderCounts(ctx, p.run)
 		})
@@ -137,12 +139,41 @@ func (p *providerParser) process(ctx context.Context) error {
 	}
 }
 
+func (p *providerParser) processArtist(ctx context.Context) error {
+	p.event(ctx, "Исполнитель", "Начали обработку")
+	if p.run.Provider == "yt_music" && p.artist.YTMusicID == nil {
+		if err := p.lookupYTIdentity(ctx); err != nil || p.merged {
+			return err
+		}
+	}
+	if p.artist.ExcludedFromQuiz {
+		return nil
+	}
+	var err error
+	p.lists, err = p.app.uow.Artists.ProviderLists(ctx, p.artist.ID, p.run.Provider, domain.AlbumImportLimit(p.artist.YtSubs))
+	if err != nil {
+		return err
+	}
+	if err = p.loadRows(ctx); err != nil {
+		return err
+	}
+	switch p.run.Provider {
+	case "yt_music":
+		return p.youtube(ctx)
+	case "genius":
+		return p.parseGenius(ctx)
+	default:
+		return p.parseMusicBrainz(ctx)
+	}
+}
+
 func (p *providerParser) event(ctx context.Context, stage, message string) {
 	p.app.parseEvent(ctx, p.run.ID, store.ParseEvent{Artist: p.artist.Name, Stage: stage, Message: message})
 }
 
 func (p *providerParser) request(ctx context.Context, label string, id uuid.UUID, call func(context.Context) error) (bool, error) {
 	scenario, _, _ := strings.Cut(label, " · ")
+	metadata := p.run.Provider == "yt_music_metadata"
 	lease := max(p.settings.TaskTimeoutSeconds, p.settings.HTTPTimeoutSeconds+p.settings.Source429MaxDelaySeconds) + 30
 	p.event(ctx, label, "Запрос")
 	started := time.Now()
@@ -155,10 +186,12 @@ func (p *providerParser) request(ctx context.Context, label string, id uuid.UUID
 		if current.Status == "stopping" {
 			return false, errParsingStopped
 		}
-		if err := p.app.uow.Artists.Renew(ctx, p.artist.ID, lease); err != nil {
-			return false, err
+		if !metadata {
+			if err := p.app.uow.Artists.Renew(ctx, p.artist.ID, lease); err != nil {
+				return false, err
+			}
 		}
-		if p.run.Provider == "yt_music" {
+		if p.run.Provider == "yt_music" || metadata {
 			if delay := time.Until(p.nextYTRequest); delay > 0 && !wait(ctx, delay) {
 				return false, ctx.Err()
 			}
@@ -172,7 +205,7 @@ func (p *providerParser) request(ctx context.Context, label string, id uuid.UUID
 		}
 		if err == nil {
 			p.failureKind, p.failureCount, p.affected = "", 0, nil
-			if id != p.artist.ID {
+			if !metadata && id != p.artist.ID {
 				if err := p.app.uow.Runs.SetProviderError(ctx, id, p.run.Provider, scenario, false); err != nil {
 					return false, err
 				}
@@ -207,7 +240,7 @@ func (p *providerParser) request(ctx context.Context, label string, id uuid.UUID
 	p.issues = append(p.issues, message)
 	p.event(ctx, label, fmt.Sprintf("Ошибка: %v. Серия %s: %d, сущностей %d", err, kind, p.failureCount, len(p.affected)))
 	if saveErr := p.app.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
-		if id != p.artist.ID {
+		if !metadata && id != p.artist.ID {
 			if err := tx.Runs.SetProviderError(ctx, id, p.run.Provider, scenario, true); err != nil {
 				return err
 			}

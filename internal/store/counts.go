@@ -11,8 +11,9 @@ func (u *UnitOfWork) ListCount(ctx context.Context, resource string, p domain.Pa
 	var args []any
 	switch resource {
 	case "artists":
-		q = `SELECT count(*) FROM catalog_artists WHERE ($1='' OR status=$1) AND ($2='' OR $2=ANY(tags)) AND ($3='' OR strpos(lower(name),lower($3))>0)`
-		args = []any{p.Status, p.Tag, p.Name}
+		q = `SELECT count(*) FROM catalog_artists WHERE ($1='' OR status=$1) AND ($2='' OR $2=ANY(tags))
+			AND ($3='' OR strpos(lower(name),lower($3))>0) AND ($4::boolean IS NULL OR excluded_from_quiz=$4)`
+		args = []any{p.Status, p.Tag, p.Name, p.ExcludedFromQuiz}
 	case "albums":
 		q = `SELECT count(*) FROM catalog_albums WHERE ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM artist_to_album link WHERE link.album_id=catalog_albums.id AND link.artist_id=$1)) AND ($2='' OR status=$2)`
 		args = []any{p.ArtistID, p.Status}

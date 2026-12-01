@@ -57,6 +57,13 @@
             }
           },
           {
+            "name": "excluded_from_quiz",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "sort",
             "in": "query",
             "description": "Поле сортировки до разбиения на страницы",
@@ -139,7 +146,7 @@
         }
       },
       "post": {
-        "summary": "Создать Artist",
+        "summary": "Создать исполнителя или включить существующего в квиз",
         "requestBody": {
           "required": true,
           "content": {
@@ -147,6 +154,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "include_existing": {
+                    "type": "boolean",
+                    "description": "Включить найденного по YouTube Music ID или имени исполнителя в квиз. Для ссылки ID определяется при добавлении."
+                  },
                   "name": {
                     "type": "string",
                     "minLength": 1,
@@ -1722,9 +1733,10 @@
                     "enum": [
                       "yt_music",
                       "genius",
-                      "musicbrainz"
+                      "musicbrainz",
+                      "yt_music_metadata"
                     ],
-                    "description": "Единственный источник запуска. По умолчанию YouTube Music."
+                    "description": "Источник запуска. yt_music_metadata дополняет существующие треки и альбомы. По умолчанию YouTube Music."
                   }
                 }
               }
@@ -4529,6 +4541,13 @@
         "summary": "Количество записей с учётом фильтров списка",
         "parameters": [
           {
+            "name": "excluded_from_quiz",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "status",
             "in": "query",
             "schema": {
@@ -5896,6 +5915,25 @@
               "missing"
             ]
           },
+          "live": {
+            "type": "boolean",
+            "description": "Концертная запись."
+          },
+          "album_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Название релиза из YouTube Music."
+          },
+          "release_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 9999
+          },
           "duration_seconds": {
             "type": [
               "integer",
@@ -5991,7 +6029,8 @@
               "",
               "yt_music",
               "genius",
-              "musicbrainz"
+              "musicbrainz",
+              "yt_music_metadata"
             ]
           },
           "fields": {
