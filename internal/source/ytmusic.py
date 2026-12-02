@@ -450,17 +450,6 @@ def parse_request(yt, lookup):
         return {"tracks": tracks}
     if operation == "album":
         return album_details(yt.get_album(key), key)
-    if operation == "track_metadata":
-        rows = yt.get_watch_playlist(videoId=key, limit=1).get("tracks") or []
-        return {"tracks": parse_songs([row for row in rows if row.get("videoId") == key][:1])}
-    if operation == "search_album":
-        rows = yt.search(f'{name} {key}', filter="albums", limit=8)
-        matches = {row["browseId"]: row for row in rows if row.get("browseId")
-                   and normalized(row.get("title") or "") == normalized(key)
-                   and any(normalized(a.get("name") or "") == normalized(name)
-                           or lookup.get("artist_id") and a.get("id") == lookup["artist_id"]
-                           for a in row.get("artists") or [])}
-        return {"albums": parse_albums(matches.values())} if len(matches) == 1 else {}
     if operation == "song":
         row = yt.get_song(key).get("videoDetails") or {}
         return {"tracks": [{"yt_music_id": key, "title": row.get("title") or "",

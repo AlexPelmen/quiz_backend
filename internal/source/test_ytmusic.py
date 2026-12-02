@@ -104,19 +104,6 @@ class RankedSongsTest(unittest.TestCase):
         data = module.parse_request(Client(), {"operation": "playlist", "key": "id", "name": "artist"})
         self.assertIsNone(data["tracks"][0]["yt_plays"])
 
-    def test_metadata_uses_exact_video_and_keeps_structured_credits(self):
-        class Client:
-            def get_watch_playlist(self, videoId, limit):
-                return {"tracks": [
-                    {"videoId": "related", "title": "Similar song", "artists": [{"name": "Other"}]},
-                    {"videoId": videoId, "title": "Song", "artists": [{"name": "Guest", "id": "UC"}],
-                     "album": {"id": "MPREb_release"}},
-                ]}
-        data = module.parse_request(Client(), {"operation": "track_metadata", "key": "video", "name": "artist"})
-        self.assertEqual(len(data["tracks"]), 1)
-        self.assertEqual(data["tracks"][0]["artists"], [{"name": "Guest", "id": "UC"}])
-        self.assertEqual(data["tracks"][0]["album"]["yt_music_id"], "MPREb_release")
-
     def test_album_page_is_not_truncated(self):
         page = [{"browseId": str(i), "title": f"Release {i}", "year": 2000 + i} for i in range(31)]
         self.assertEqual(len(module.parse_albums(page)), len(page))

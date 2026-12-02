@@ -665,7 +665,7 @@ func (a *App) StartParsing(ctx context.Context, refresh bool) (domain.ParseRun, 
 // StartProviderParsing создаёт запуск одного поставщика данных.
 func (a *App) StartProviderParsing(ctx context.Context, provider string) (domain.ParseRun, error) {
 	switch provider {
-	case "yt_music", "musicbrainz", "yt_music_metadata":
+	case "yt_music", "musicbrainz":
 	case "genius":
 		if a.token == "" {
 			return domain.ParseRun{}, fmt.Errorf("%w: для Genius нужен GENIUS_ACCESS_TOKEN", domain.ErrInvalid)

@@ -42,6 +42,7 @@ var errProviderStopped = errors.New("провайдер остановлен и�
 func (a *App) runProvider(ctx context.Context, run domain.ParseRun, settings domain.Settings) error {
 	p := providerParser{app: a, run: run, settings: settings}
 	switch run.Provider {
+	case "yt_music":
 	case "genius":
 		p.genius = source.NewGenius(settings, a.token)
 		p.genius.UseParserRetries()
@@ -49,14 +50,12 @@ func (a *App) runProvider(ctx context.Context, run domain.ParseRun, settings dom
 	case "musicbrainz":
 		p.mb = source.NewMusicBrainz(settings)
 		p.mb.UseParserRetries()
+	default:
+		run.Status, run.Error = "stopped", "Провайдер парсинга больше не поддерживается"
+		return a.uow.Runs.Finish(ctx, run)
 	}
 	p.event(ctx, "Запуск", run.Provider)
-	var err error
-	if run.Provider == "yt_music_metadata" {
-		err = p.processMetadata(ctx)
-	} else {
-		err = p.process(ctx)
-	}
+	err := p.process(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -173,7 +172,6 @@ func (p *providerParser) event(ctx context.Context, stage, message string) {
 
 func (p *providerParser) request(ctx context.Context, label string, id uuid.UUID, call func(context.Context) error) (bool, error) {
 	scenario, _, _ := strings.Cut(label, " · ")
-	metadata := p.run.Provider == "yt_music_metadata"
 	lease := max(p.settings.TaskTimeoutSeconds, p.settings.HTTPTimeoutSeconds+p.settings.Source429MaxDelaySeconds) + 30
 	p.event(ctx, label, "Запрос")
 	started := time.Now()
@@ -186,12 +184,10 @@ func (p *providerParser) request(ctx context.Context, label string, id uuid.UUID
 		if current.Status == "stopping" {
 			return false, errParsingStopped
 		}
-		if !metadata {
-			if err := p.app.uow.Artists.Renew(ctx, p.artist.ID, lease); err != nil {
-				return false, err
-			}
+		if err := p.app.uow.Artists.Renew(ctx, p.artist.ID, lease); err != nil {
+			return false, err
 		}
-		if p.run.Provider == "yt_music" || metadata {
+		if p.run.Provider == "yt_music" {
 			if delay := time.Until(p.nextYTRequest); delay > 0 && !wait(ctx, delay) {
 				return false, ctx.Err()
 			}
@@ -205,7 +201,7 @@ func (p *providerParser) request(ctx context.Context, label string, id uuid.UUID
 		}
 		if err == nil {
 			p.failureKind, p.failureCount, p.affected = "", 0, nil
-			if !metadata && id != p.artist.ID {
+			if id != p.artist.ID {
 				if err := p.app.uow.Runs.SetProviderError(ctx, id, p.run.Provider, scenario, false); err != nil {
 					return false, err
 				}
@@ -240,7 +236,7 @@ func (p *providerParser) request(ctx context.Context, label string, id uuid.UUID
 	p.issues = append(p.issues, message)
 	p.event(ctx, label, fmt.Sprintf("Ошибка: %v. Серия %s: %d, сущностей %d", err, kind, p.failureCount, len(p.affected)))
 	if saveErr := p.app.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
-		if !metadata && id != p.artist.ID {
+		if id != p.artist.ID {
 			if err := tx.Runs.SetProviderError(ctx, id, p.run.Provider, scenario, true); err != nil {
 				return err
 			}

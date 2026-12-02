@@ -1733,10 +1733,9 @@
                     "enum": [
                       "yt_music",
                       "genius",
-                      "musicbrainz",
-                      "yt_music_metadata"
+                      "musicbrainz"
                     ],
-                    "description": "Источник запуска. yt_music_metadata дополняет существующие треки и альбомы. По умолчанию YouTube Music."
+                    "description": "Источник запуска. По умолчанию YouTube Music."
                   }
                 }
               }
