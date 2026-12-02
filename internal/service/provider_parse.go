@@ -294,7 +294,11 @@ func (p *providerParser) loadRows(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		p.albums = append(p.albums, rows...)
+
+		for _, row := range rows {
+			p.albums = append(p.albums, row.Album)
+		}
+
 		if len(rows) < page.Limit {
 			break
 		}
@@ -306,7 +310,11 @@ func (p *providerParser) loadRows(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		p.tracks = append(p.tracks, rows...)
+
+		for _, row := range rows {
+			p.tracks = append(p.tracks, row.TrackWithStatus)
+		}
+
 		if len(rows) < page.Limit {
 			return nil
 		}

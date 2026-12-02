@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -21,6 +23,54 @@ import (
 	"devkeeper.com/quiz/internal/store"
 	"devkeeper.com/quiz/internal/testutil"
 )
+
+func TestCatalogListsIncludeAllArtists(t *testing.T) {
+	_, uow := testutil.Database(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	router := httpapi.Router(service.New(uow, logger, ""), logger)
+	call := client(t, router)
+
+	var primary, coartist domain.Artist
+
+	decodeResult(t, call("POST", "/api/v1/artists", `{"name":"Zeta"}`, 201), &primary)
+	decodeResult(t, call("POST", "/api/v1/artists", `{"name":"Alpha"}`, 201), &coartist)
+
+	for _, entry := range []struct {
+		resource string
+		link     func(context.Context, uuid.UUID, uuid.UUID) error
+	}{
+		{"albums", uow.Albums.AddCoartist},
+		{"tracks", uow.Tracks.AddCoartist},
+	} {
+		t.Run(entry.resource, func(t *testing.T) {
+			call := client(t, router)
+			path := "/api/v1/" + entry.resource
+			body := fmt.Sprintf(`{"name":"Collaboration","artist_id":%q}`, primary.ID)
+
+			var created struct{ ID uuid.UUID }
+
+			decodeResult(t, call("POST", path, body, 201), &created)
+
+			if err := entry.link(t.Context(), created.ID, coartist.ID); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, filter := range []string{"", "?artist_id=" + coartist.ID.String()} {
+				var rows []struct {
+					ID          uuid.UUID `json:"id"`
+					ArtistNames []string  `json:"artist_names"`
+				}
+
+				decodeResult(t, call("GET", path+filter, "", 200), &rows)
+
+				if len(rows) != 1 || rows[0].ID != created.ID ||
+					!slices.Equal(rows[0].ArtistNames, []string{primary.Name, coartist.Name}) {
+					t.Fatalf("%s: ожидалась одна запись со всеми исполнителями, получили %+v", path+filter, rows)
+				}
+			}
+		})
+	}
+}
 
 func TestUploadedMP3BecomesPreferred(t *testing.T) {
 	pool, uow := testutil.Database(t)

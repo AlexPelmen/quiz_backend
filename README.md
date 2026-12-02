@@ -250,7 +250,7 @@ JSON использует `snake_case`, кроме явно согласован
 | `POST /parsing-runs/{id}/stop` | Остановить запуск после текущего исполнителя; ожидающий запуск снимается сразу |
 | `POST /downloads/start` | Запустить 1–200 выбранных `download_ids` либо все ожидающие с `all_waiting: true`, либо подходящие выбранному фильтру с `all_matching: true`, необязательными `status` и `excluded_ids`. Ответ содержит `queued`. Несовместимый или занятый выбранный ID возвращает `409` |
 | `POST /albums` | Создать альбом: `name`, `artist_id`, необязательные `yt_plays`, `excluded_from_quiz`, `release_date`, `track_list` |
-| `GET /albums`, `GET /albums/{id}` | Получить альбомы; фильтры `artist_id`, `status` |
+| `GET /albums`, `GET /albums/{id}` | Получить альбомы. Фильтры списка: `artist_id`, `status`. Поле `artist_names` в списке содержит имена всех связанных исполнителей, основной указан первым |
 | `PATCH /albums/{id}` | Изменить поля альбома, включая дату, треклист и метрики |
 | `POST /albums/{id}/cover` | Загрузить или заменить обложку альбома |
 | `GET /album-guessing` | Очередь модерации готовых обложек; фильтр `status`: `pending`, `approved`, `rejected`; `shuffle` — число от 0 до 4294967295 для случайного порядка с чередованием исполнителей |
@@ -259,7 +259,7 @@ JSON использует `snake_case`, кроме явно согласован
 | `DELETE /albums/{id}` | Удалить альбом и пометить связанные вопросы удалёнными. Треки остаются без привязки к нему |
 | `POST /tracks` | Создать трек: `name`, `artist_id`, необязательные `album_id`, `duration_seconds`, `yt_plays`, `excluded_from_quiz` |
 | `GET /tracks/{id}/artists` | Получить всех исполнителей трека, основной исполнитель указан первым |
-| `GET /tracks`, `GET /tracks/{id}` | Получить треки. Фильтры `artist_id`, `album_id`, `status` каталога и `audio_status` |
+| `GET /tracks`, `GET /tracks/{id}` | Получить треки. Фильтры списка: `artist_id`, `album_id`, `status` каталога и `audio_status`. Поле `artist_names` в списке содержит имена всех связанных исполнителей, основной указан первым |
 | `PATCH /tracks/{id}` | Изменить поля трека. Для удаления связи с альбомом передать нулевой UUID в `album_id` |
 | `POST /tracks/{id}/audio` | Загрузить основную запись трека в формате MP3 |
 | `DELETE /tracks/{id}` | Удалить трек и пометить связанные вопросы удалёнными |

@@ -497,6 +497,7 @@
     "/api/v1/albums": {
       "get": {
         "summary": "Список albums",
+        "description": "Поле artist_names содержит имена всех связанных исполнителей, начиная с основного, включая при фильтрации по исполнителю.",
         "parameters": [
           {
             "name": "limit",
@@ -573,7 +574,10 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Album"
+                    "allOf": [
+                      { "$ref": "#/components/schemas/Album" },
+                      { "$ref": "#/components/schemas/CatalogArtistNames" }
+                    ]
                   }
                 }
               }
@@ -938,7 +942,7 @@
     "/api/v1/tracks": {
       "get": {
         "summary": "Список треков от новых к старым",
-        "description": "Совместный трек появляется один раз в общем списке и доступен при фильтрации по любому связанному исполнителю. В отфильтрованном списке artist_id соответствует фильтру.",
+        "description": "Совместный трек появляется один раз в общем списке и доступен при фильтрации по любому связанному исполнителю. В отфильтрованном списке artist_id соответствует фильтру. Поле artist_names содержит имена всех связанных исполнителей, начиная с основного.",
         "parameters": [
           {
             "name": "limit",
@@ -1040,7 +1044,10 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Track"
+                    "allOf": [
+                      { "$ref": "#/components/schemas/Track" },
+                      { "$ref": "#/components/schemas/CatalogArtistNames" }
+                    ]
                   }
                 }
               }
@@ -5700,6 +5707,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "CatalogArtistNames": {
+        "type": "object",
+        "required": ["artist_names"],
+        "properties": {
+          "artist_names": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Имена всех связанных исполнителей. Основной исполнитель указан первым."
+          }
+        }
       },
       "Album": {
         "type": "object",

@@ -243,9 +243,12 @@ func (r ArtistRepository) Fail(ctx context.Context, id uuid.UUID, message string
 // AlbumRepository управляет альбомами.
 type AlbumRepository struct{ db DB }
 
-// List возвращает страницу альбомов с фильтром по исполнителю и статусу.
-func (r AlbumRepository) List(ctx context.Context, p domain.Page) ([]domain.Album, error) {
-	return query[domain.Album](ctx, r.db, `SELECT * FROM catalog_albums
+// List возвращает страницу альбомов со всеми исполнителями и фильтрами каталога.
+func (r AlbumRepository) List(ctx context.Context, p domain.Page) ([]domain.AlbumWithArtists, error) {
+	return query[domain.AlbumWithArtists](ctx, r.db, `SELECT catalog_albums.*, ARRAY(
+        SELECT a.name FROM artist_to_album link JOIN artists a ON a.id=link.artist_id
+        WHERE link.album_id=catalog_albums.id ORDER BY link.is_primary DESC,lower(a.name),a.id
+    ) AS artist_names FROM catalog_albums
         WHERE ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM artist_to_album link
             WHERE link.album_id=catalog_albums.id AND link.artist_id=$3)) AND ($4='' OR status=$4)
         ORDER BY `+catalogOrder(p, "created_at,id")+` LIMIT $1 OFFSET $2`,
@@ -415,9 +418,12 @@ const trackColumns = `id,name,artist_id,album_id,tags,yt_plays,asked,guessed,exc
 const primaryTrackArtist = `EXISTS (SELECT 1 FROM artist_to_track owner
     WHERE owner.track_id=catalog_tracks.id AND owner.artist_id=catalog_tracks.artist_id AND owner.is_primary)`
 
-// List возвращает страницу треков со статусами каталога и аудио.
-func (r TrackRepository) List(ctx context.Context, p domain.Page) ([]domain.TrackWithStatus, error) {
-	return query[domain.TrackWithStatus](ctx, r.db, `SELECT * FROM catalog_tracks
+// List возвращает страницу треков со всеми исполнителями и статусами каталога и аудио.
+func (r TrackRepository) List(ctx context.Context, p domain.Page) ([]domain.TrackWithArtists, error) {
+	return query[domain.TrackWithArtists](ctx, r.db, `SELECT catalog_tracks.*, ARRAY(
+        SELECT a.name FROM artist_to_track link JOIN artists a ON a.id=link.artist_id
+        WHERE link.track_id=catalog_tracks.id ORDER BY link.is_primary DESC,lower(a.name),a.id
+    ) AS artist_names FROM catalog_tracks
         WHERE (artist_id=$3 OR ($3::uuid IS NULL AND `+primaryTrackArtist+`)) AND ($4::uuid IS NULL OR album_id=$4)
         AND ($5='' OR status=$5) AND ($6='' OR audio_status=$6)
         ORDER BY `+catalogOrder(p, "created_at DESC,id DESC")+` LIMIT $1 OFFSET $2`,

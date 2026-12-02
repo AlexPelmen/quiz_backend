@@ -78,6 +78,12 @@ type Album struct {
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
+// AlbumWithArtists дополняет альбом именами всех исполнителей, начиная с основного.
+type AlbumWithArtists struct {
+	Album
+	ArtistNames []string `json:"artist_names"`
+}
+
 // Track хранится даже при отсутствии доступной записи.
 type Track struct {
 	Live             bool       `json:"live"`
@@ -107,6 +113,12 @@ type Track struct {
 type TrackWithStatus struct {
 	Track
 	AudioStatus string `json:"audio_status"`
+}
+
+// TrackWithArtists дополняет трек именами всех исполнителей, начиная с основного.
+type TrackWithArtists struct {
+	TrackWithStatus
+	ArtistNames []string `json:"artist_names"`
 }
 
 // Download описывает источник и результат загрузки. URI назначается только сервером.
