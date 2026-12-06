@@ -15,7 +15,7 @@ type PackRepository struct{ db DB }
 // Pick выбирает исполнителя и нужный для типа раунда медиаобъект.
 func (r PackRepository) Pick(ctx context.Context, excluded []uuid.UUID, filter PickFilter) (domain.Candidate, error) {
 	if filter.UsesAudio() {
-		tracks, err := r.AudioTracks(ctx, filter.Tag)
+		tracks, err := r.AudioTracksFiltered(ctx, filter)
 		if err != nil {
 			return domain.Candidate{}, err
 		}
@@ -24,16 +24,8 @@ func (r PackRepository) Pick(ctx context.Context, excluded []uuid.UUID, filter P
 
 	var c domain.Candidate
 
-	sql, args := rankCandidates(`SELECT a.* FROM catalog_artists a
-        WHERE NOT a.excluded_from_quiz AND a.status IN ('parsed','manual','partial','error') AND NOT(a.id=ANY($1::uuid[]))
-        AND ($2='' OR $2=ANY(a.tags)) AND CASE $3
-        WHEN 'artist_by_cover' THEN EXISTS(SELECT 1 FROM catalog_albums al `+approvedCover+`
-            WHERE al.artist_id=a.id AND NOT al.excluded_from_quiz)
-        WHEN 'artist_by_logo' THEN EXISTS(SELECT 1 FROM downloads d
-            WHERE d.id=a.logo_download_id AND d.status='finished')
-        ELSE (SELECT count(DISTINCT al.name) FROM catalog_albums al
-            WHERE al.artist_id=a.id AND NOT al.excluded_from_quiz AND strpos(lower(al.name),lower(a.name))=0)>=2 END`,
-		"e.*", filter, []any{excluded, filter.Tag, filter.Kind})
+	eligible, params := eligibleArtists(excluded, filter)
+	sql, args := rankCandidates(eligible, "e.*", filter, params)
 
 	artist, err := one[domain.Artist](ctx, r.db, sql+" LIMIT 1", args)
 	if err != nil {
@@ -45,7 +37,8 @@ func (r PackRepository) Pick(ctx context.Context, excluded []uuid.UUID, filter P
 	switch filter.Kind {
 	case "artist_by_cover":
 		sql, args = rankCandidates(`SELECT al.* FROM catalog_albums al `+approvedCover+`
-            WHERE al.artist_id=$1 AND NOT al.excluded_from_quiz`, "e.*", filter, []any{artist.ID})
+            WHERE al.artist_id=$1 AND NOT al.excluded_from_quiz`+materialFilter("al.tags", "al.release_date", 2),
+			"e.*", filter, append([]any{artist.ID}, filter.materialArgs()...))
 		c.Album, err = one[domain.Album](ctx, r.db, sql+" LIMIT 1", args)
 
 		return c, err
@@ -54,13 +47,40 @@ func (r PackRepository) Pick(ctx context.Context, excluded []uuid.UUID, filter P
 	case "artist_by_albums":
 		sql, args = rankCandidates(`SELECT DISTINCT ON (name) id,name,yt_plays,asked,guessed
             FROM catalog_albums WHERE artist_id=$1 AND NOT excluded_from_quiz AND strpos(lower(name),lower($2))=0
-            ORDER BY name,yt_plays DESC NULLS LAST,id`, "e.id,e.name", filter, []any{artist.ID, artist.Name})
+			`+materialFilter("tags", "release_date", 3)+` ORDER BY name,yt_plays DESC NULLS LAST,id`,
+			"e.id,e.name", filter, append([]any{artist.ID, artist.Name}, filter.materialArgs()...))
 		err = r.db.QueryRow(ctx, "SELECT array_agg(name),array_agg(id) FROM ("+sql+" LIMIT 10) picked", args...).
 			Scan(&c.AlbumNames, &c.AlbumIDs)
 
 		return c, err
 	default:
 		return c, domain.ErrInvalid
+	}
+}
+
+// EligibleArtists возвращает кандидатов для вопросов без аудио до применения правил цепочки.
+func (r PackRepository) EligibleArtists(ctx context.Context, excluded []uuid.UUID, filter PickFilter) ([]domain.Artist, error) {
+	sql, args := eligibleArtists(excluded, filter)
+	return query[domain.Artist](ctx, r.db, sql, args)
+}
+
+func eligibleArtists(excluded []uuid.UUID, filter PickFilter) (string, []any) {
+	const base = `SELECT a.* FROM catalog_artists a WHERE NOT a.excluded_from_quiz
+		AND a.status IN ('parsed','manual','partial','error') AND NOT(a.id=ANY($1::uuid[]))
+		AND ($2='' OR $2=ANY(a.tags))`
+	args := []any{excluded, filter.Tag}
+	switch filter.Kind {
+	case "artist_by_cover":
+		return base + ` AND EXISTS(SELECT 1 FROM catalog_albums al ` + approvedCover + `
+			WHERE al.artist_id=a.id AND NOT al.excluded_from_quiz` + materialFilter("al.tags", "al.release_date", 3) + `) `,
+			append(args, filter.materialArgs()...)
+	case "artist_by_logo":
+		return base + ` AND EXISTS(SELECT 1 FROM downloads d WHERE d.id=a.logo_download_id AND d.status='finished')` +
+			materialFilter("a.tags", "", 3), append(args, filter.IncludeTags, filter.ExcludeTags)
+	default:
+		return base + ` AND (SELECT count(DISTINCT al.name) FROM catalog_albums al WHERE al.artist_id=a.id
+			AND NOT al.excluded_from_quiz AND strpos(lower(al.name),lower(a.name))=0` +
+			materialFilter("al.tags", "al.release_date", 3) + `)>=2`, append(args, filter.materialArgs()...)
 	}
 }
 
@@ -72,6 +92,25 @@ type PickFilter struct {
 	CenterSet        bool
 	GuessRateEnabled bool
 	AskedThreshold   int64
+	IncludeTags      []string
+	ExcludeTags      []string
+	StartYear        int
+	EndYear          int
+}
+
+func (f PickFilter) materialArgs() []any {
+	return []any{f.IncludeTags, f.ExcludeTags, f.StartYear, f.EndYear}
+}
+
+func materialFilter(tags, date string, first int) string {
+	sql := fmt.Sprintf(` AND %[1]s @> COALESCE($%[2]d::text[],'{}')
+		AND NOT (%[1]s && COALESCE($%[3]d::text[],'{}'))`, tags, first, first+1)
+	if date != "" {
+		year := fmt.Sprintf(`(CASE WHEN left(%s,4) ~ '^[0-9]{4}$' THEN left(%s,4)::int END)`, date, date)
+		sql += fmt.Sprintf(` AND ($%[1]d::int=0 OR %[3]s >= $%[1]d)
+			AND ($%[2]d::int=0 OR %[3]s <= $%[2]d)`, first+2, first+3, year)
+	}
+	return sql
 }
 
 func (f PickFilter) center() float64 {
@@ -110,8 +149,8 @@ func (r PackRepository) Create(ctx context.Context, p domain.QuizPack) error {
 	}
 
 	for _, round := range p.Rounds {
-		if err := execute(ctx, r.db, `INSERT INTO quiz_rounds(id,pack_id,number,type) VALUES($1,$2,$3,$4)`,
-			[]any{round.ID, p.ID, round.Number, round.Type}); err != nil {
+		if err := execute(ctx, r.db, `INSERT INTO quiz_rounds(id,pack_id,number,type,name,description) VALUES($1,$2,$3,$4,$5,$6)`,
+			[]any{round.ID, p.ID, round.Number, round.Type, round.Name, round.Description}); err != nil {
 			return err
 		}
 
@@ -126,15 +165,21 @@ func (r PackRepository) Create(ctx context.Context, p domain.QuizPack) error {
 }
 
 func (r PackRepository) createQuestion(ctx context.Context, q domain.Question) error {
+	if q.GuessSeconds == 0 {
+		q.GuessSeconds, q.LastSeconds = 30, 5
+	}
 	_, err := r.db.Exec(ctx, `WITH saved AS (
 		INSERT INTO quiz_questions(id,round_id,number,artist_id,track_id,album_id,primary_text,secondary_text,
-			image_download_id,sound_download_id,track_start_sec,track_finish_sec,answer,answer_info,status)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CASE WHEN $10::uuid IS NULL THEN 'ready' ELSE 'new' END)
+			image_download_id,sound_download_id,track_start_sec,track_finish_sec,answer,answer_info,status,
+			kind,answer_type,hint_type,guess_seconds,last_seconds,hint_text)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CASE WHEN $10::uuid IS NULL THEN 'ready' ELSE 'new' END,
+			$16,$17,$18,$19,$20,$21)
 		RETURNING id
 	) INSERT INTO quiz_question_album_refs(question_id,album_id)
 	SELECT saved.id,refs.id FROM saved CROSS JOIN unnest($15::uuid[]) AS refs(id)`,
 		q.ID, q.RoundID, q.Number, q.ArtistID, q.TrackID, q.AlbumID, q.PrimaryText, q.SecondaryText,
-		q.ImageDownloadID, q.SoundDownloadID, q.TrackStartSec, q.TrackFinishSec, q.Answer, q.AnswerInfo, q.AlbumRefs)
+		q.ImageDownloadID, q.SoundDownloadID, q.TrackStartSec, q.TrackFinishSec, q.Answer, q.AnswerInfo, q.AlbumRefs,
+		q.Kind, q.AnswerType, q.HintType, q.GuessSeconds, q.LastSeconds, q.HintText)
 
 	return translate(err)
 }

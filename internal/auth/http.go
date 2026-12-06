@@ -197,7 +197,7 @@ func requiredSection(method, path string) string {
 	switch parts[0] {
 	case "artists", "albums", "tracks", "downloads", "storage", "tags", "settings", "system-logs":
 		return parts[0]
-	case "quiz-packs":
+	case "quiz-packs", "quiz-templates":
 		return "packs"
 	case "parsing-runs":
 		return "parsing"

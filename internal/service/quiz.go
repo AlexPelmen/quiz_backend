@@ -20,13 +20,18 @@ import (
 
 // PackForm задаёт параметры нового пакета или его описания.
 type PackForm struct {
-	Name          string   `json:"name"`
-	Description   string   `json:"description"`
-	Tags          []string `json:"tags"`
-	ArtistTag     string   `json:"artist_tag"`
-	Difficulty    string   `json:"difficulty"`
-	RoundTypes    []string `json:"round_types"`
-	QuestionCount *int     `json:"question_count"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description"`
+	Tags          []string          `json:"tags"`
+	ArtistTag     string            `json:"artist_tag"`
+	Difficulty    string            `json:"difficulty"`
+	RoundTypes    []string          `json:"round_types,omitempty"`
+	QuestionCount *int              `json:"question_count,omitempty"`
+	Desc          string            `json:"desc,omitempty"`
+	Defaults      QuestionSettings  `json:"defaults,omitzero"`
+	Shuffling     string            `json:"shuffling,omitempty"`
+	Maps          []QuestionVariant `json:"maps,omitzero"`
+	Rounds        []RoundSettings   `json:"rounds,omitzero"`
 }
 
 // Generate собирает полные раунды; не обращается к внешним источникам.
@@ -34,6 +39,9 @@ func (a *App) Generate(ctx context.Context, f PackForm, cover io.Reader) (domain
 	p := domain.QuizPack{
 		ID: uuid.New(), Name: strings.TrimSpace(f.Name), Description: f.Description,
 		Tags: f.Tags, Difficulty: f.Difficulty,
+	}
+	if p.Description == "" {
+		p.Description = f.Desc
 	}
 
 	if p.Tags == nil {
@@ -52,16 +60,24 @@ func (a *App) Generate(ctx context.Context, f PackForm, cover io.Reader) (domain
 		return p, fmt.Errorf("%w: неизвестная сложность", domain.ErrInvalid)
 	}
 
-	if err := validatePackRounds(f.RoundTypes); err != nil {
-		return p, err
-	}
-
 	questionCount := 100
-	if f.QuestionCount != nil {
-		questionCount = *f.QuestionCount
-	}
-	if questionCount < 10 || questionCount > 100 || questionCount%roundSize != 0 {
-		return p, fmt.Errorf("%w: количество вопросов должно быть от 10 до 100 и кратно 10", domain.ErrInvalid)
+	var configured []roundConfig
+	if f.Rounds != nil {
+		var err error
+		configured, err = f.configuredRounds(p.Difficulty)
+		if err != nil {
+			return p, err
+		}
+	} else {
+		if err := validatePackRounds(f.RoundTypes); err != nil {
+			return p, err
+		}
+		if f.QuestionCount != nil {
+			questionCount = *f.QuestionCount
+		}
+		if questionCount < 10 || questionCount > 100 || questionCount%roundSize != 0 {
+			return p, fmt.Errorf("%w: количество вопросов должно быть от 10 до 100 и кратно 10", domain.ErrInvalid)
+		}
 	}
 
 	settings, err := a.Settings(ctx)
@@ -86,7 +102,11 @@ func (a *App) Generate(ctx context.Context, f PackForm, cover io.Reader) (domain
 	}
 
 	err = a.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
-		if err := buildPack(ctx, tx, &p, packRounds{kinds: kinds, tag: f.ArtistTag, count: questionCount / roundSize, settings: settings}); err != nil {
+		if configured != nil {
+			if err := buildConfiguredPack(ctx, tx, &p, configured, f.ArtistTag, settings); err != nil {
+				return err
+			}
+		} else if err := buildPack(ctx, tx, &p, packRounds{kinds: kinds, tag: f.ArtistTag, count: questionCount / roundSize, settings: settings}); err != nil {
 			return err
 		}
 
@@ -266,6 +286,10 @@ var roundBuilders = map[string]roundBuilder{
 }
 
 func makeQuestion(kind string, c domain.Candidate) (domain.Question, error) {
+	return makeTimedQuestion(kind, c, 30)
+}
+
+func makeTimedQuestion(kind string, c domain.Candidate, seconds int) (domain.Question, error) {
 	builder, ok := roundBuilders[kind]
 	if !ok {
 		return domain.Question{}, fmt.Errorf("%w: неизвестный раунд", domain.ErrInvalid)
@@ -319,7 +343,7 @@ func makeQuestion(kind string, c domain.Candidate) (domain.Question, error) {
 		return q, fmt.Errorf("%w: неизвестна длительность MP3", domain.ErrInvalid)
 	}
 
-	start, finish := ClipBounds(duration, rand.Float64())
+	start, finish := clipBounds(duration, rand.Float64(), float64(seconds))
 	q.TrackID = &c.Track.ID
 
 	if c.Album.ID != uuid.Nil {
@@ -340,13 +364,17 @@ func artistByAlbums(c domain.Candidate) domain.Question {
 
 // ClipBounds возвращает целую короткую запись или случайный интервал ровно 30 секунд.
 func ClipBounds(duration, random float64) (float64, float64) {
-	if duration <= 30 {
+	return clipBounds(duration, random, 30)
+}
+
+func clipBounds(duration, random, limit float64) (float64, float64) {
+	if duration <= limit {
 		return 0, duration
 	}
 
-	start := math.Floor(random * (duration - 30))
+	start := math.Floor(random * (duration - limit))
 
-	return start, start + 30
+	return start, start + limit
 }
 
 func artistByTrack(c domain.Candidate) domain.Question {

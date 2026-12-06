@@ -24,12 +24,15 @@ func TestMediaClips(t *testing.T) {
 	s := domain.DefaultSettings()
 	s.StorageDir = t.TempDir()
 
-	for _, duration := range []string{"5", "65"} {
-		t.Run(duration, func(t *testing.T) { testMediaClip(t, s, duration) })
+	for _, test := range []struct {
+		name, duration string
+		limit          float64
+	}{{"короткая запись", "5", 30}, {"стандартный фрагмент", "65", 30}, {"настраиваемый фрагмент", "65", 45}} {
+		t.Run(test.name, func(t *testing.T) { testMediaClip(t, s, test.duration, test.limit) })
 	}
 }
 
-func testMediaClip(t *testing.T, s domain.Settings, duration string) {
+func testMediaClip(t *testing.T, s domain.Settings, duration string, limit float64) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -48,7 +51,7 @@ func testMediaClip(t *testing.T, s domain.Settings, duration string) {
 		t.Fatal(err)
 	}
 
-	start, finish := ClipBounds(actual, 0.5)
+	start, finish := clipBounds(actual, 0.5, limit)
 	q := domain.Question{ID: uuid.New(), Number: 1, TrackStartSec: &start, TrackFinishSec: &finish}
 	m := &Media{}
 	input := clipInput{Question: q, Download: domain.Download{ID: uuid.New(), URI: source}}
@@ -62,7 +65,7 @@ func testMediaClip(t *testing.T, s domain.Settings, duration string) {
 	}
 
 	result, err := probe(ctx, s.FFprobe, path)
-	if err != nil || math.Abs(result-math.Min(actual, 30)) > 0.15 {
+	if err != nil || math.Abs(result-math.Min(actual, limit)) > 0.15 {
 		t.Fatalf("длительность результата %v, исходника %v: %v", result, actual, err)
 	}
 

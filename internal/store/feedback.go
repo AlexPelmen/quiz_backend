@@ -16,6 +16,9 @@ type FeedbackQuestion struct {
 	PackName       string          `json:"pack_name"`
 	Number         int             `json:"number"`
 	RoundType      string          `json:"round_type"`
+	Kind           string          `json:"kind,omitempty"`
+	AnswerType     string          `json:"answer_type,omitempty"`
+	HintText       string          `json:"hint_text,omitempty"`
 	PrimaryText    string          `json:"primary_text"`
 	SecondaryText  string          `json:"secondary_text"`
 	Answer         string          `json:"answer"`

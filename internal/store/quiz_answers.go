@@ -91,7 +91,7 @@ type PlayableQuestion struct {
 func (r PackRepository) PlayableQuestion(
 	ctx context.Context, id uuid.UUID, optionType string, optionID uuid.UUID,
 ) (PlayableQuestion, error) {
-	return one[PlayableQuestion](ctx, r.db, `SELECT q.*,r.type AS round_type,option.name AS option_name,
+	return one[PlayableQuestion](ctx, r.db, `SELECT q.*,COALESCE(NULLIF(q.kind,''),r.type) AS round_type,option.name AS option_name,
 		CASE WHEN regexp_count(q.answer,'[[:alpha:]]')>5 AND regexp_count(option.name,'[[:alpha:]]')>5
 			THEN quiz_answer_within_one_edit(quiz_answer_search_key(q.answer),quiz_answer_search_key(option.name))
 			ELSE false
@@ -103,7 +103,7 @@ func (r PackRepository) PlayableQuestion(
 			WHEN q.album_id IS NOT NULL THEN EXISTS (
 				SELECT 1 FROM artist_to_album owner WHERE owner.album_id=q.album_id AND owner.artist_id=$3
 			)
-			WHEN r.type='artist_by_albums' THEN (
+			WHEN COALESCE(NULLIF(q.kind,''),r.type)='artist_by_albums' THEN (
 				SELECT count(owner.artist_id)>0
 					AND count(owner.artist_id)=cardinality(string_to_array(q.secondary_text,E'\n'))
 				FROM quiz_question_album_refs ar JOIN artist_to_album owner ON owner.album_id=ar.album_id
@@ -138,6 +138,14 @@ func (r PackRepository) SaveQuestionAnswer(
 		Scan(&answer.Text, &answer.Correct)
 
 	return answer, translate(err)
+}
+
+// MarkQuestionAnswerCounted резервирует одно обновление статистики на ответ.
+func (r PackRepository) MarkQuestionAnswerCounted(ctx context.Context, keys domain.QuestionAttempt) (bool, error) {
+	result, err := r.db.Exec(ctx, `UPDATE quiz_question_answers SET counted=true
+		WHERE question_id=$1 AND user_id=$2 AND attempt_id=$3 AND NOT counted`,
+		keys.QuestionID, keys.UserID, keys.AttemptID)
+	return result.RowsAffected() > 0, translate(err)
 }
 
 // SubmittedRoundAnswers возвращает сохранённые отметки пользователя за раунд.

@@ -1819,6 +1819,44 @@
         }
       }
     },
+    "/api/v1/quiz-templates": {
+      "get": {
+        "summary": "Шаблоны квиз-пакетов",
+        "description": "Требуется право packs.",
+        "responses": {
+          "200": {
+            "description": "Сохранённые шаблоны",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/QuizTemplate" } } } }
+          }
+        }
+      },
+      "post": {
+        "summary": "Сохранить шаблон под новым названием",
+        "description": "Требуется право packs.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/QuizTemplateForm" } } } },
+        "responses": {
+          "201": { "description": "Шаблон создан", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/QuizTemplate" } } } },
+          "400": { "description": "Ошибка конфигурации" },
+          "409": { "description": "Название занято" }
+        }
+      }
+    },
+    "/api/v1/quiz-templates/{id}": {
+      "patch": {
+        "summary": "Обновить шаблон квиз-пакета",
+        "description": "Требуется право packs.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/QuizTemplateForm" } } } },
+        "responses": {
+          "200": { "description": "Шаблон обновлён", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/QuizTemplate" } } } },
+          "400": { "description": "Ошибка конфигурации" },
+          "404": { "description": "Шаблон отсутствует" },
+          "409": { "description": "Название занято" }
+        }
+      }
+    },
     "/api/v1/quiz-packs": {
       "get": {
         "summary": "Список quiz-packs",
@@ -1908,6 +1946,7 @@
       },
       "post": {
         "summary": "Сформировать пакет из полных раундов",
+        "description": "С rounds порядок и количество вопросов задаются явно. round_types и question_count относятся к прежнему формату без rounds.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1942,6 +1981,11 @@
                     ],
                     "default": "medium"
                   },
+                  "desc": { "type": "string", "description": "Альтернативное поле для description." },
+                  "defaults": { "$ref": "#/components/schemas/QuestionSettings" },
+                  "shuffling": { "$ref": "#/components/schemas/QuizOrder" },
+                  "maps": { "type": "array", "items": { "$ref": "#/components/schemas/QuestionVariant" } },
+                  "rounds": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "$ref": "#/components/schemas/RoundSettings" } },
                   "round_types": {
                     "type": "array",
                     "minItems": 1,
@@ -2764,7 +2808,7 @@
     "/api/v1/questions/{id}/answer": {
       "post": {
         "summary": "Проверить ответ игрока и раскрыть правильный ответ",
-        "description": "Для варианта ожидаемого типа допускается расстояние Левенштейна до единицы, если оба названия длиннее пяти букв. После истечения времени клиент передаёт timed_out=true без варианта. Пропуск раскрывает ответ и учитывается как неверный. При повторной отправке к тому же вопросу и attempt_id возвращается первая отправка игрока.",
+        "description": "Запись ответа и обновление статистики каталога выполняются в одной транзакции. Для ожидаемого типа допускается расстояние Левенштейна до единицы, если оба названия длиннее пяти букв. timed_out=true учитывается как неверный ответ. Повтор возвращает первый принятый ответ и не начисляет статистику заново.",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
         ],
@@ -2822,8 +2866,9 @@
     },
     "/api/v1/quiz-rounds/{id}/results": {
       "post": {
-        "summary": "Сохранить результат завершённого раунда",
-        "description": "Игрок отправляет только attempt_id. Сервер использует сохранённые ответы на все действующие вопросы. Форма с r, n и answers доступна пользователям с правом packs. Повтор с тем же attempt_id не увеличивает счётчики второй раз. Удалённые вопросы пропускаются при начислении.",
+        "summary": "Сохранить итог для прежних клиентов",
+        "deprecated": true,
+        "description": "Статистика обновляется при отправке ответа на вопрос. Для совместимости прежние клиенты могут передать attempt_id; форма с r, n и answers доступна пользователям с правом packs.",
         "parameters": [
           {
             "name": "id",
@@ -2856,11 +2901,12 @@
                   "r": {
                     "type": "integer",
                     "minimum": 0,
-                    "maximum": 10
+                    "maximum": 100
                   },
                   "n": {
                     "type": "integer",
-                    "const": 10
+                    "minimum": 1,
+                    "maximum": 100
                   },
                   "answers": {
                     "type": "object",
@@ -2871,8 +2917,8 @@
                     "additionalProperties": {
                       "type": "boolean"
                     },
-                    "minProperties": 10,
-                    "maxProperties": 10
+                    "minProperties": 1,
+                    "maxProperties": 100
                   }
                 }
               }
@@ -6104,10 +6150,120 @@
         "type": "string",
         "enum": ["new", "pending", "ready"]
       },
+      "QuestionSettings": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string" },
+          "desc": { "type": "string", "description": "Альтернативное поле для prompt в настройках вопроса." },
+          "ask": { "enum": ["song", "artist_photo", "album.cover", "album.list"] },
+          "answer": { "enum": ["artist.name", "song.name"] },
+          "tip": { "enum": ["none", "first_letter", "answer_vowels"] },
+          "difficulty": { "enum": ["easy", "medium", "hard"] },
+          "snake_rule": { "type": "boolean" },
+          "stairs_rule": { "type": "boolean" },
+          "alphabet_rule": { "type": "boolean" },
+          "timing": {
+            "type": "object",
+            "properties": {
+              "guess": { "type": "integer", "minimum": 1, "description": "Время вопроса и максимальная длительность аудиофрагмента." },
+              "last": { "type": "integer", "minimum": 0, "description": "Дополнительное время ответа в секундах." }
+            }
+          },
+          "year": {
+            "type": "object",
+            "description": "Включительные границы. Ноль снимает соответствующее ограничение.",
+            "properties": {
+              "s": { "type": "integer", "minimum": 0, "maximum": 9999 },
+              "t": { "type": "integer", "minimum": 0, "maximum": 9999 }
+            }
+          },
+          "tags": {
+            "type": "object",
+            "properties": {
+              "in": { "type": "array", "items": { "type": "string" } },
+              "ex": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      "QuizOrder": {
+        "enum": ["one-by-one", "shuffle", "random"],
+        "description": "Чередование, перемешивание по квотам или независимый выбор по вероятности."
+      },
+      "QuestionVariant": {
+        "allOf": [
+          { "$ref": "#/components/schemas/QuestionSettings" },
+          {
+            "type": "object",
+            "properties": {
+              "count": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Квота при shuffle." },
+              "probability": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Проценты при random. Сумма равна 100." }
+            }
+          }
+        ]
+      },
+      "RoundSettings": {
+        "allOf": [
+          { "$ref": "#/components/schemas/QuestionSettings" },
+          {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "desc": { "type": "string", "description": "Инструкция перед раундом." },
+              "question_num": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+              "defaults": { "$ref": "#/components/schemas/QuestionSettings" },
+              "shuffling": { "$ref": "#/components/schemas/QuizOrder" },
+              "maps": { "type": "array", "items": { "$ref": "#/components/schemas/QuestionVariant" } }
+            }
+          }
+        ]
+      },
+      "QuizTemplateForm": {
+        "type": "object",
+        "required": ["name", "settings"],
+        "properties": {
+          "name": { "type": "string", "description": "Название шаблона." },
+          "settings": {
+            "type": "object",
+            "required": ["rounds"],
+            "properties": {
+              "name": { "type": "string", "description": "Будущее название квиз-пакета." },
+              "description": { "type": "string" },
+              "tags": { "type": "array", "items": { "type": "string" } },
+              "artist_tag": { "type": "string" },
+              "difficulty": { "enum": ["easy", "medium", "hard"] },
+              "defaults": { "$ref": "#/components/schemas/QuestionSettings" },
+              "shuffling": { "$ref": "#/components/schemas/QuizOrder" },
+              "maps": { "type": "array", "items": { "$ref": "#/components/schemas/QuestionVariant" } },
+              "rounds": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "$ref": "#/components/schemas/RoundSettings" } }
+            }
+          }
+        }
+      },
+      "QuizTemplate": {
+        "allOf": [
+          { "$ref": "#/components/schemas/QuizTemplateForm" },
+          {
+            "type": "object",
+            "required": ["id", "created_at", "updated_at"],
+            "properties": {
+              "id": { "type": "string", "format": "uuid" },
+              "created_at": { "type": "string", "format": "date-time" },
+              "updated_at": { "type": "string", "format": "date-time" }
+            }
+          }
+        ]
+      },
       "Question": {
         "type": "object",
         "properties": {
           "status": { "$ref": "#/components/schemas/QuizStatus" },
+          "kind": { "type": "string" },
+          "answer_type": { "enum": ["artist", "track"] },
+          "hint_type": { "enum": ["none", "first_letter", "answer_vowels"] },
+          "hint_text": { "type": "string" },
+          "guess_seconds": { "type": "integer", "minimum": 1 },
+          "last_seconds": { "type": "integer", "minimum": 0 },
           "deleted": {
             "type": "boolean",
             "description": "У удалённого вопроса сохранены UUID и номер, данные ответа и медиа очищены."
@@ -6187,7 +6343,7 @@
               {
                 "type": "number",
                 "exclusiveMinimum": 0,
-                "description": "Конец: не далее 30 секунд от начала; короткая запись включается целиком"
+                "description": "Конец фрагмента с учётом guess_seconds и длины записи"
               },
               {
                 "type": "null"
@@ -6216,6 +6372,8 @@
       "QuizRound": {
         "type": "object",
         "properties": {
+          "name": { "type": "string" },
+          "description": { "type": "string" },
           "id": {
             "type": "string",
             "format": "uuid"

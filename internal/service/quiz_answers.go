@@ -27,7 +27,7 @@ func (a *App) PlayingPack(ctx context.Context, id uuid.UUID) (domain.QuizPack, e
 	for _, round := range pack.Rounds {
 		for i := range round.Questions {
 			q := &round.Questions[i]
-			if !q.Deleted && round.Type == "artist_initial" {
+			if !q.Deleted && q.Kind == "" && round.Type == "artist_initial" {
 				q.SecondaryText = initialHint(cleanQuestionName(q.Answer))
 			}
 
@@ -109,16 +109,30 @@ func (a *App) SubmitQuestionAnswer(
 
 		keys := domain.QuestionAttempt{QuestionID: questionID, UserID: userID, AttemptID: f.AttemptID}
 		saved, err := tx.Packs.SaveQuestionAnswer(ctx, keys, answer)
+		if err != nil {
+			return err
+		}
+		if err := countSubmittedAnswer(ctx, tx, keys, q.Question, saved.Correct); err != nil {
+			return err
+		}
 		response = AnswerReveal{SubmittedAnswer: saved, Question: q.Question, TimedOut: saved.Text == ""}
 
-		return err
+		return nil
 	})
 
 	return response, err
 }
 
+func countSubmittedAnswer(ctx context.Context, tx *store.UnitOfWork, keys domain.QuestionAttempt, q domain.Question, correct bool) error {
+	first, err := tx.Packs.MarkQuestionAnswerCounted(ctx, keys)
+	if err != nil || !first {
+		return err
+	}
+	return tx.Packs.CountAnswer(ctx, q, correct)
+}
+
 func matchesAnswer(q store.PlayableQuestion, f AnswerForm) bool {
-	if q.RoundType == "track_vowels" {
+	if q.AnswerType == "track" || (q.AnswerType == "" && q.RoundType == "track_vowels") {
 		return f.OptionType == "track" && q.TrackID != nil && (f.OptionID == *q.TrackID || q.OptionNearAnswer)
 	}
 

@@ -26,7 +26,7 @@ func (a *App) RecordRoundResult(ctx context.Context, id uuid.UUID, f RoundResult
 		return fmt.Errorf("%w: укажите попытку, итог и все ответы раунда", domain.ErrInvalid)
 	}
 
-	return a.recordRound(ctx, id, f.AttemptID, func(_ *store.UnitOfWork, questions []domain.Question) ([]bool, error) {
+	return a.recordRound(ctx, id, uuid.Nil, f.AttemptID, func(_ *store.UnitOfWork, questions []domain.Question) ([]bool, error) {
 		return verifyAnswers(questions, f)
 	})
 }
@@ -37,7 +37,7 @@ func (a *App) RecordPlayedRound(ctx context.Context, id, userID, attemptID uuid.
 		return fmt.Errorf("%w: укажите попытку", domain.ErrInvalid)
 	}
 
-	return a.recordRound(ctx, id, attemptID, func(tx *store.UnitOfWork, questions []domain.Question) ([]bool, error) {
+	return a.recordRound(ctx, id, userID, attemptID, func(tx *store.UnitOfWork, questions []domain.Question) ([]bool, error) {
 		saved, err := tx.Packs.SubmittedRoundAnswers(ctx, id, userID, attemptID)
 		if err != nil {
 			return nil, err
@@ -63,7 +63,7 @@ func (a *App) RecordPlayedRound(ctx context.Context, id, userID, attemptID uuid.
 }
 
 func (a *App) recordRound(
-	ctx context.Context, id, attemptID uuid.UUID, collect func(*store.UnitOfWork, []domain.Question) ([]bool, error),
+	ctx context.Context, id, userID, attemptID uuid.UUID, collect func(*store.UnitOfWork, []domain.Question) ([]bool, error),
 ) error {
 	return a.uow.RoundTransaction(ctx, func(tx *store.UnitOfWork) error {
 		questions, err := tx.Packs.RoundQuestions(ctx, id)
@@ -105,7 +105,14 @@ func (a *App) recordRound(
 
 		for _, i := range order {
 			q := questions[i]
-			if err := tx.Packs.CountAnswer(ctx, q, answers[i]); err != nil {
+			var err error
+			if userID == uuid.Nil {
+				err = tx.Packs.CountAnswer(ctx, q, answers[i])
+			} else if !q.Deleted {
+				keys := domain.QuestionAttempt{QuestionID: q.ID, UserID: userID, AttemptID: attemptID}
+				err = countSubmittedAnswer(ctx, tx, keys, q, answers[i])
+			}
+			if err != nil {
 				return fmt.Errorf("вопрос %s: %w", q.ID, err)
 			}
 		}

@@ -66,6 +66,13 @@ func TestQuizAnswerFlow(t *testing.T) {
 	if reveal.Correct || reveal.Question.Answer != "Mötley Crüe" || reveal.Text != "Mötley Light" {
 		t.Fatalf("неверный результат проверки: %+v", reveal)
 	}
+	var asked, guessed int
+	if err := pool.QueryRow(t.Context(), "SELECT asked,guessed FROM artists WHERE id=$1", options.correct).Scan(&asked, &guessed); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 || guessed != 0 {
+		t.Fatalf("ответ должен изменить статистику сразу: asked=%d guessed=%d", asked, guessed)
+	}
 
 	correct := answerSelection(attempt, options.correct)
 	decodeResult(t, call("POST", firstURL, correct, 201), &reveal)

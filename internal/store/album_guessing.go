@@ -67,7 +67,7 @@ func (r AlbumRepository) RejectQuestionCover(ctx context.Context, albumID, cover
 	}
 
 	_, err := r.db.Exec(ctx, `UPDATE quiz_questions q SET deleted=true FROM quiz_rounds r
-	    WHERE r.id=q.round_id AND r.type='artist_by_cover' AND q.album_id=$1 AND NOT q.deleted`, albumID)
+	    WHERE r.id=q.round_id AND COALESCE(NULLIF(q.kind,''),r.type)='artist_by_cover' AND q.album_id=$1 AND NOT q.deleted`, albumID)
 
 	return translate(err)
 }
@@ -84,7 +84,7 @@ func (r PackRepository) QuestionCover(
 	cover, err := one[guessingImage](ctx, r.db, `SELECT d.id AS cover_download_id,g.rectangles
 		FROM quiz_rounds qr JOIN quiz_questions q ON q.round_id=qr.id JOIN albums al ON al.id=q.album_id
 		JOIN quiz_pack_status p ON p.id=qr.pack_id `+approvedCover+`
-		WHERE qr.pack_id=$1 AND q.number=$2 AND qr.type='artist_by_cover'
+		WHERE qr.pack_id=$1 AND q.number=$2 AND COALESCE(NULLIF(q.kind,''),qr.type)='artist_by_cover'
 		AND (NOT $3::boolean OR p.status='ready')`, []any{packID, number, readyOnly})
 
 	return cover.CoverDownloadID, cover.Rectangles, err

@@ -27,19 +27,27 @@ type AudioTrack struct {
 	ID           uuid.UUID
 	ArtistID     uuid.UUID
 	ArtistName   string
+	TrackName    string
 	HasConsonant bool
 }
 
 // AudioTracks загружает доступные записи по убыванию прослушиваний.
 func (r PackRepository) AudioTracks(ctx context.Context, tag string) ([]AudioTrack, error) {
-	return query[AudioTrack](ctx, r.db, `SELECT t.id, a.id AS artist_id, a.name AS artist_name,
+	return r.AudioTracksFiltered(ctx, PickFilter{Tag: tag})
+}
+
+// AudioTracksFiltered загружает рейтинг треков, подходящих вопросу по тегам и году.
+func (r PackRepository) AudioTracksFiltered(ctx context.Context, filter PickFilter) ([]AudioTrack, error) {
+	return query[AudioTrack](ctx, r.db, `SELECT t.id, a.id AS artist_id, a.name AS artist_name,t.name AS track_name,
         quiz_title_has_consonant(t.name) AS has_consonant
         FROM tracks t JOIN artist_to_track owner ON owner.track_id=t.id
         JOIN artists a ON a.id=owner.artist_id
+        LEFT JOIN albums al ON al.id=t.album_id
         WHERE NOT t.excluded_from_quiz AND NOT a.excluded_from_quiz
         AND a.status IN ('parsed','manual','partial','error') AND ($1='' OR $1=ANY(a.tags))
-        AND EXISTS (`+finishedAudio+`)
-        ORDER BY t.yt_plays DESC NULLS LAST, t.id, owner.is_primary DESC, a.id`, []any{tag})
+        AND EXISTS (`+finishedAudio+`)`+materialFilter("t.tags", "COALESCE(t.release_year::text,al.release_date)", 2)+`
+        ORDER BY t.yt_plays DESC NULLS LAST, t.id, owner.is_primary DESC, a.id`,
+		append([]any{filter.Tag}, filter.materialArgs()...))
 }
 
 // PickAudioTrack выбирает позицию из усечённого нормального распределения.

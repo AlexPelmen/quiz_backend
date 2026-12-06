@@ -175,13 +175,15 @@ type QuizPack struct {
 	Rounds          []QuizRound `json:"rounds,omitempty" db:"-"`
 }
 
-// QuizRound содержит ровно десять вопросов одного типа.
+// QuizRound содержит упорядоченные вопросы и инструкцию перед раундом.
 type QuizRound struct {
-	ID        uuid.UUID  `json:"id"`
-	PackID    uuid.UUID  `json:"pack_id"`
-	Number    int        `json:"number"`
-	Type      string     `json:"type"`
-	Questions []Question `json:"questions" db:"-"`
+	ID          uuid.UUID  `json:"id"`
+	PackID      uuid.UUID  `json:"pack_id"`
+	Number      int        `json:"number"`
+	Type        string     `json:"type"`
+	Name        string     `json:"name,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Questions   []Question `json:"questions" db:"-"`
 }
 
 // Question фиксирует границы звучания исходной записи в секундах.
@@ -189,6 +191,12 @@ type Question struct {
 	ID              uuid.UUID      `json:"id"`
 	RoundID         uuid.UUID      `json:"round_id"`
 	Number          int            `json:"number"`
+	Kind            string         `json:"kind,omitempty"`
+	AnswerType      string         `json:"answer_type,omitempty"`
+	HintType        string         `json:"hint_type,omitempty"`
+	HintText        string         `json:"hint_text,omitempty"`
+	GuessSeconds    int            `json:"guess_seconds"`
+	LastSeconds     int            `json:"last_seconds"`
 	ArtistID        uuid.UUID      `json:"artist_id,omitzero"`
 	TrackID         *uuid.UUID     `json:"track_id"`
 	AlbumID         *uuid.UUID     `json:"-"`
