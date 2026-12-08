@@ -31,3 +31,8 @@ func (r PackRepository) SaveTemplate(ctx context.Context, id *uuid.UUID, name st
 	return one[QuizTemplate](ctx, r.db, "UPDATE quiz_templates SET name=$2,settings=$3,updated_at=now() WHERE id=$1 RETURNING *",
 		[]any{*id, name, settings})
 }
+
+// DeleteTemplate удаляет шаблон квиз-пакета.
+func (r PackRepository) DeleteTemplate(ctx context.Context, id uuid.UUID) error {
+	return execute(ctx, r.db, "DELETE FROM quiz_templates WHERE id=$1", []any{id})
+}

@@ -116,7 +116,7 @@ func (a *App) TrackArtists(ctx context.Context, id uuid.UUID) ([]domain.Artist, 
 	return a.uow.Tracks.Artists(ctx, id)
 }
 
-// Delete удаляет объект каталога с очисткой связанных вопросов или удаляет пакет целиком.
+// Delete удаляет объект каталога, пакет или шаблон.
 func (a *App) Delete(ctx context.Context, resource string, id uuid.UUID) error {
 	switch resource {
 	case "artists":
@@ -129,6 +129,8 @@ func (a *App) Delete(ctx context.Context, resource string, id uuid.UUID) error {
 		return a.uow.Tracks.Delete(ctx, id)
 	case "quiz-packs":
 		return a.uow.Packs.Delete(ctx, id)
+	case "quiz-templates":
+		return a.uow.Packs.DeleteTemplate(ctx, id)
 	default:
 		return domain.ErrNotFound
 	}

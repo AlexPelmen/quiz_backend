@@ -272,7 +272,7 @@ JSON использует `snake_case`, кроме явно согласован
 | `GET /genius-quota` | Последний наблюдавшийся лимит Genius или `null`, если данных ещё нет |
 | `POST /genius-quota/refresh` | Проверить лимит одним запросом к официальному API Genius |
 | `POST /quiz-packs` | Составить пакет по `rounds`. Поля пакета — `name`, `description`, `tags`, `artist_tag`, `difficulty` |
-| `GET /quiz-templates`, `POST /quiz-templates`, `PATCH /quiz-templates/{id}` | Список, сохранение и обновление шаблонов. Для записи отправьте `name` и `settings` с настройками пакета. Требуется право `packs` |
+| `GET /quiz-templates`, `POST /quiz-templates`, `PATCH /quiz-templates/{id}`, `DELETE /quiz-templates/{id}` | Список, сохранение, обновление и удаление шаблонов. Для записи отправьте `name` и `settings` с настройками пакета. Требуется право `packs` |
 | `GET /quiz-packs`, `GET /quiz-packs/{id}` | Получить список или пакет с вопросами. Поле `questions_total` содержит количество вопросов всех типов. Для игроков и при `?play=1` готовый пакет возвращается без ответов. Редактор может включить фильтр готовности через `?status=ready` |
 | `POST /quiz-packs/{id}/retry-clips` | Возобновить остановленную подготовку клипов с правом `packs`. Ответ `204` |
 | `PATCH /quiz-packs/{id}` | Изменить название или описание, снять обложку через `remove_cover: true` или заменить её через multipart с полями `pack` и `cover` |

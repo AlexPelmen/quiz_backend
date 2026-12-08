@@ -84,6 +84,16 @@ func TestQuizTemplateGeneration(t *testing.T) {
 	call("POST", "/api/v1/quiz-packs", `{"name":"Тег удалён","rounds":[{"defaults":{"tags":{"ex":["no-such-tag"]}}}]}`, 400)
 	call("POST", "/api/v1/quiz-packs", `{"name":"Мало кандидатов","rounds":[{"question_num":2,"defaults":{"tags":{"in":["ru"]}}}]}`, 422)
 	call("POST", "/api/v1/quiz-templates", `{"name":"Неверная квота","settings":{"rounds":[{"question_num":2,"shuffling":"shuffle","maps":[{"count":1}]}]}}`, 400)
+
+	templateURL := "/api/v1/quiz-templates/" + created.ID.String()
+	call("DELETE", templateURL, "", 204)
+	call("DELETE", templateURL, "", 404)
+	call("GET", "/api/v1/quiz-packs/"+pack.ID.String(), "", 200)
+
+	decodeResult(t, call("GET", "/api/v1/quiz-templates", "", 200), &templates)
+	if len(templates) != 0 {
+		t.Fatal("удалённый шаблон остался в списке")
+	}
 }
 
 func TestSharedQuizSelection(t *testing.T) {

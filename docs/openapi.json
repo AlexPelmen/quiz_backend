@@ -1855,6 +1855,18 @@
           "404": { "description": "Шаблон отсутствует" },
           "409": { "description": "Название занято" }
         }
+      },
+      "delete": {
+        "summary": "Удалить шаблон квиз-пакета",
+        "description": "Требуется право packs.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "204": { "description": "Шаблон удалён" },
+          "400": { "description": "Неверный идентификатор" },
+          "404": { "description": "Шаблон отсутствует" }
+        }
       }
     },
     "/api/v1/quiz-packs": {
