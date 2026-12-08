@@ -32,6 +32,7 @@ type QuestionSettings struct {
 	Ask        *string `json:"ask,omitempty"`
 	Answer     *string `json:"answer,omitempty"`
 	Difficulty *string `json:"difficulty,omitempty"`
+	TagScope   *string `json:"tag_scope,omitempty"`
 }
 
 // QuestionVariant задаёт настройки и размер квоты или вес варианта.
@@ -51,13 +52,23 @@ type RoundSettings struct {
 	Defaults    QuestionSettings  `json:"defaults,omitzero"`
 	Shuffling   string            `json:"shuffling,omitempty"`
 	Maps        []QuestionVariant `json:"maps,omitzero"`
+	SelectionID string            `json:"selection_id,omitempty"`
+}
+
+// QuizSelection хранит подборку, которую можно назначить нескольким раундам.
+type QuizSelection struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Shuffling string            `json:"shuffling,omitempty"`
+	TagScope  string            `json:"tag_scope,omitempty"`
+	Maps      []QuestionVariant `json:"maps"`
 }
 
 type questionConfig struct {
-	prompt, ask, answer, tip, difficulty string
-	guess, last, startYear, endYear      int
-	include, exclude                     []string
-	snake, stairs, alphabet              bool
+	prompt, ask, answer, tip, difficulty, tagScope string
+	guess, last, startYear, endYear                int
+	include, exclude                               []string
+	snake, stairs, alphabet                        bool
 }
 
 func (c questionConfig) with(s QuestionSettings) questionConfig {
@@ -67,6 +78,7 @@ func (c questionConfig) with(s QuestionSettings) questionConfig {
 	override(&c.answer, s.Answer)
 	override(&c.tip, s.Tip)
 	override(&c.difficulty, s.Difficulty)
+	override(&c.tagScope, s.TagScope)
 	override(&c.snake, s.Snake)
 	override(&c.stairs, s.Stairs)
 	override(&c.alphabet, s.Alphabet)
@@ -95,6 +107,9 @@ func validDifficulty(value string) bool {
 }
 
 func (c questionConfig) validate() error {
+	if c.tagScope != "" && c.tagScope != "material" && c.tagScope != "artist" {
+		return fmt.Errorf("%w: неизвестный источник тегов %q", domain.ErrInvalid, c.tagScope)
+	}
 	switch c.ask {
 	case "song", "artist_photo", "album.cover", "album.list":
 	default:
@@ -122,10 +137,10 @@ func (c questionConfig) validate() error {
 }
 
 type roundConfig struct {
-	name, description, order string
-	size                     int
-	variants                 []questionConfig
-	distribution             []int
+	name, description, order, selection string
+	size                                int
+	variants                            []questionConfig
+	distribution                        []int
 }
 
 func (f PackForm) configuredRounds(difficulty string) ([]roundConfig, error) {
@@ -134,6 +149,17 @@ func (f PackForm) configuredRounds(difficulty string) ([]roundConfig, error) {
 	}
 	if f.QuestionCount != nil || len(f.RoundTypes) != 0 {
 		return nil, fmt.Errorf("%w: количество и типы вопросов задаются в раундах", domain.ErrInvalid)
+	}
+
+	selections := make(map[string]QuizSelection, len(f.Selections))
+
+	for _, selection := range f.Selections {
+		if selection.ID == "" || selections[selection.ID].ID != "" || strings.TrimSpace(selection.Name) == "" ||
+			len(selection.Maps) == 0 || len(selection.Maps) > 100 {
+			return nil, fmt.Errorf("%w: нужны название, уникальный идентификатор и от 1 до 100 вариантов", domain.ErrInvalid)
+		}
+
+		selections[selection.ID] = selection
 	}
 
 	defaults := questionConfig{ask: "song", answer: "artist.name", tip: "none", guess: 30, last: 5, difficulty: difficulty}
@@ -145,10 +171,33 @@ func (f PackForm) configuredRounds(difficulty string) ([]roundConfig, error) {
 	rounds := make([]roundConfig, 0, len(f.Rounds))
 	total := 0
 	for i, r := range f.Rounds {
-		model, err := r.resolve(defaults, order, f.Maps)
+		base, maps, roundOrder := defaults, f.Maps, order
+
+		var selection QuizSelection
+
+		if r.SelectionID != "" {
+			selection = selections[r.SelectionID]
+			if selection.ID == "" || r.Maps != nil {
+				return nil, fmt.Errorf("%w: раунд %d — выберите подборку без отдельных вариантов", domain.ErrInvalid, i+1)
+			}
+
+			maps = selection.Maps
+
+			if selection.Shuffling != "" {
+				roundOrder = selection.Shuffling
+			}
+
+			if selection.TagScope != "" {
+				base.tagScope = selection.TagScope
+			}
+		}
+
+		model, err := r.resolve(base, roundOrder, maps)
 		if err != nil {
 			return nil, fmt.Errorf("раунд %d: %w", i+1, err)
 		}
+
+		model.selection = selection.Name
 		total += model.size
 		rounds = append(rounds, model)
 	}
@@ -167,7 +216,10 @@ func (r RoundSettings) resolve(defaults questionConfig, order string, maps []Que
 	if r.Shuffling != "" {
 		model.order = r.Shuffling
 	}
-	if model.order != "one-by-one" && model.order != "shuffle" && model.order != "random" {
+
+	switch model.order {
+	case "one-by-one", "shuffle", "random", "shuffle-even", "blocks":
+	default:
 		return model, fmt.Errorf("%w: неизвестный порядок вопросов %q", domain.ErrInvalid, model.order)
 	}
 	if r.Maps != nil {
@@ -188,7 +240,8 @@ func (r RoundSettings) resolve(defaults questionConfig, order string, maps []Que
 			return model, fmt.Errorf("вариант %d: %w", i+1, err)
 		}
 		model.variants = append(model.variants, spec)
-		if model.order == "one-by-one" {
+
+		if model.order == "one-by-one" || model.order == "shuffle-even" || model.order == "blocks" {
 			continue
 		}
 		value := v.Count
@@ -219,15 +272,27 @@ func (r roundConfig) questionOrder() []int {
 		return order
 	}
 	switch r.order {
-	case "shuffle":
+	case "shuffle", "shuffle-even", "blocks":
 		i := 0
-		for variant, count := range r.distribution {
+
+		for variant := range r.variants {
+			count := r.size / len(r.variants)
+			if variant < r.size%len(r.variants) {
+				count++
+			}
+
+			if r.order == "shuffle" {
+				count = r.distribution[variant]
+			}
 			for range count {
 				order[i] = variant
 				i++
 			}
 		}
-		rand.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+
+		if r.order != "blocks" {
+			rand.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+		}
 	case "random":
 		for i := range order {
 			draw := rand.IntN(100)

@@ -38,6 +38,10 @@ func (r PackRepository) AudioTracks(ctx context.Context, tag string) ([]AudioTra
 
 // AudioTracksFiltered загружает рейтинг треков, подходящих вопросу по тегам и году.
 func (r PackRepository) AudioTracksFiltered(ctx context.Context, filter PickFilter) ([]AudioTrack, error) {
+	tags := "t.tags"
+	if filter.TagsOnArtist {
+		tags = "a.tags"
+	}
 	return query[AudioTrack](ctx, r.db, `SELECT t.id, a.id AS artist_id, a.name AS artist_name,t.name AS track_name,
         quiz_title_has_consonant(t.name) AS has_consonant
         FROM tracks t JOIN artist_to_track owner ON owner.track_id=t.id
@@ -45,7 +49,7 @@ func (r PackRepository) AudioTracksFiltered(ctx context.Context, filter PickFilt
         LEFT JOIN albums al ON al.id=t.album_id
         WHERE NOT t.excluded_from_quiz AND NOT a.excluded_from_quiz
         AND a.status IN ('parsed','manual','partial','error') AND ($1='' OR $1=ANY(a.tags))
-        AND EXISTS (`+finishedAudio+`)`+materialFilter("t.tags", "COALESCE(t.release_year::text,al.release_date)", 2)+`
+        AND EXISTS (`+finishedAudio+`)`+materialFilter(tags, "COALESCE(t.release_year::text,al.release_date)", 2)+`
         ORDER BY t.yt_plays DESC NULLS LAST, t.id, owner.is_primary DESC, a.id`,
 		append([]any{filter.Tag}, filter.materialArgs()...))
 }

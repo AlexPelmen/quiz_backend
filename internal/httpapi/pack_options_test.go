@@ -115,12 +115,61 @@ func testPackCover(t *testing.T, router http.Handler) {
 		t.Fatal(err)
 	}
 
+	response := packCoverRequest(t, router, image, coverRequest{
+		method: "POST", path: "/api/v1/quiz-packs", status: 201,
+		data: `{"name":"С картинкой","difficulty":"easy","question_count":10,"round_types":["artist_by_track"]}`,
+	})
+
+	var pack domain.QuizPack
+
+	decodeResult(t, response, &pack)
+
+	if pack.Difficulty != "easy" || pack.CoverDownloadID == nil {
+		t.Fatal("обложка или сложность не сохранены")
+	}
+
+	path := "/api/v1/quiz-packs/" + pack.ID.String()
+
+	var updated domain.QuizPack
+
+	patch := packCoverRequest(t, router, image, coverRequest{
+		method: "PATCH", path: path, status: 200, data: `{"description":"Новое описание"}`,
+	})
+	decodeResult(t, patch, &updated)
+
+	if updated.CoverDownloadID == nil || *updated.CoverDownloadID == *pack.CoverDownloadID ||
+		updated.Description != "Новое описание" || updated.Rounds[0].Questions[0].ID != pack.Rounds[0].Questions[0].ID {
+		t.Fatal("замена оформления должна сохранить вопросы и записать новое изображение")
+	}
+
+	call := client(t, router)
+
+	got := call("GET", "/api/v1/downloads/"+updated.CoverDownloadID.String()+"/file", "", 200)
+	if !bytes.Equal(got, image) {
+		t.Fatal("загруженная обложка отличается от исходной")
+	}
+
+	var withoutCover domain.QuizPack
+
+	decodeResult(t, call("PATCH", path, `{"remove_cover":true}`, 200), &withoutCover)
+
+	if withoutCover.CoverDownloadID != nil || withoutCover.Description != updated.Description {
+		t.Fatal("удаление обложки меняет только изображение")
+	}
+}
+
+type coverRequest struct {
+	method, path, data string
+	status             int
+}
+
+func packCoverRequest(t *testing.T, router http.Handler, image []byte, request coverRequest) []byte {
+	t.Helper()
+
 	var body bytes.Buffer
-
 	form := multipart.NewWriter(&body)
-	data := `{"name":"С картинкой","difficulty":"easy","question_count":10,"round_types":["artist_by_track"]}`
 
-	if err := form.WriteField("pack", data); err != nil {
+	if err := form.WriteField("pack", request.data); err != nil {
 		t.Fatal(err)
 	}
 
@@ -137,26 +186,15 @@ func testPackCover(t *testing.T, router http.Handler) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest("POST", "/api/v1/quiz-packs", &body)
+	req := httptest.NewRequest(request.method, request.path, &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
 
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, req)
 
-	if response.Code != 201 {
+	if response.Code != request.status {
 		t.Fatalf("пакет с обложкой: %d %s", response.Code, response.Body)
 	}
 
-	var pack domain.QuizPack
-
-	decodeResult(t, response.Body.Bytes(), &pack)
-
-	if pack.Difficulty != "easy" || pack.CoverDownloadID == nil {
-		t.Fatal("обложка или сложность не сохранены")
-	}
-
-	got := client(t, router)("GET", "/api/v1/downloads/"+pack.CoverDownloadID.String()+"/file", "", 200)
-	if !bytes.Equal(got, image) {
-		t.Fatal("загруженная обложка отличается от исходной")
-	}
+	return response.Body.Bytes()
 }

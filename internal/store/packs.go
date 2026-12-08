@@ -34,11 +34,16 @@ func (r PackRepository) Pick(ctx context.Context, excluded []uuid.UUID, filter P
 
 	c.Artist = artist
 
+	materialArgs := filter.materialArgs()
+	if filter.TagsOnArtist {
+		materialArgs[0], materialArgs[1] = nil, nil
+	}
+
 	switch filter.Kind {
 	case "artist_by_cover":
 		sql, args = rankCandidates(`SELECT al.* FROM catalog_albums al `+approvedCover+`
             WHERE al.artist_id=$1 AND NOT al.excluded_from_quiz`+materialFilter("al.tags", "al.release_date", 2),
-			"e.*", filter, append([]any{artist.ID}, filter.materialArgs()...))
+			"e.*", filter, append([]any{artist.ID}, materialArgs...))
 		c.Album, err = one[domain.Album](ctx, r.db, sql+" LIMIT 1", args)
 
 		return c, err
@@ -48,7 +53,7 @@ func (r PackRepository) Pick(ctx context.Context, excluded []uuid.UUID, filter P
 		sql, args = rankCandidates(`SELECT DISTINCT ON (name) id,name,yt_plays,asked,guessed
             FROM catalog_albums WHERE artist_id=$1 AND NOT excluded_from_quiz AND strpos(lower(name),lower($2))=0
 			`+materialFilter("tags", "release_date", 3)+` ORDER BY name,yt_plays DESC NULLS LAST,id`,
-			"e.id,e.name", filter, append([]any{artist.ID, artist.Name}, filter.materialArgs()...))
+			"e.id,e.name", filter, append([]any{artist.ID, artist.Name}, materialArgs...))
 		err = r.db.QueryRow(ctx, "SELECT array_agg(name),array_agg(id) FROM ("+sql+" LIMIT 10) picked", args...).
 			Scan(&c.AlbumNames, &c.AlbumIDs)
 
@@ -69,10 +74,15 @@ func eligibleArtists(excluded []uuid.UUID, filter PickFilter) (string, []any) {
 		AND a.status IN ('parsed','manual','partial','error') AND NOT(a.id=ANY($1::uuid[]))
 		AND ($2='' OR $2=ANY(a.tags))`
 	args := []any{excluded, filter.Tag}
+
+	tags := "al.tags"
+	if filter.TagsOnArtist {
+		tags = "a.tags"
+	}
 	switch filter.Kind {
 	case "artist_by_cover":
 		return base + ` AND EXISTS(SELECT 1 FROM catalog_albums al ` + approvedCover + `
-			WHERE al.artist_id=a.id AND NOT al.excluded_from_quiz` + materialFilter("al.tags", "al.release_date", 3) + `) `,
+			WHERE al.artist_id=a.id AND NOT al.excluded_from_quiz` + materialFilter(tags, "al.release_date", 3) + `) `,
 			append(args, filter.materialArgs()...)
 	case "artist_by_logo":
 		return base + ` AND EXISTS(SELECT 1 FROM downloads d WHERE d.id=a.logo_download_id AND d.status='finished')` +
@@ -80,7 +90,7 @@ func eligibleArtists(excluded []uuid.UUID, filter PickFilter) (string, []any) {
 	default:
 		return base + ` AND (SELECT count(DISTINCT al.name) FROM catalog_albums al WHERE al.artist_id=a.id
 			AND NOT al.excluded_from_quiz AND strpos(lower(al.name),lower(a.name))=0` +
-			materialFilter("al.tags", "al.release_date", 3) + `)>=2`, append(args, filter.materialArgs()...)
+			materialFilter(tags, "al.release_date", 3) + `)>=2`, append(args, filter.materialArgs()...)
 	}
 }
 
@@ -94,6 +104,7 @@ type PickFilter struct {
 	AskedThreshold   int64
 	IncludeTags      []string
 	ExcludeTags      []string
+	TagsOnArtist     bool
 	StartYear        int
 	EndYear          int
 }
@@ -226,10 +237,11 @@ func (r PackRepository) Question(
 		[]any{packID, number, readyOnly})
 }
 
-// Update изменяет описание сохранённого пакета.
+// Update изменяет оформление сохранённого пакета.
 func (r PackRepository) Update(ctx context.Context, p domain.QuizPack) error {
-	return execute(ctx, r.db, `UPDATE quiz_packs SET name=$2,description=$3,tags=$4,updated_at=now() WHERE id=$1`,
-		[]any{p.ID, p.Name, p.Description, p.Tags})
+	return execute(ctx, r.db, `UPDATE quiz_packs SET name=$2,description=$3,tags=$4,cover_download_id=$5,updated_at=now()
+		WHERE id=$1`,
+		[]any{p.ID, p.Name, p.Description, p.Tags, p.CoverDownloadID})
 }
 
 // Delete удаляет пакет вместе с раундами и вопросами.

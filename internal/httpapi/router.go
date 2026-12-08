@@ -403,6 +403,10 @@ func (a *api) saveCatalog(c *gin.Context, resource string, id *uuid.UUID) {
 }
 
 func (a *api) savePack(c *gin.Context, id *uuid.UUID) {
+	if c.ContentType() == "multipart/form-data" {
+		a.savePackWithCover(c, id)
+		return
+	}
 	if id != nil {
 		var f service.PackPatch
 		if err := decode(c, &f); err != nil {
@@ -410,18 +414,13 @@ func (a *api) savePack(c *gin.Context, id *uuid.UUID) {
 			return
 		}
 
-		value, err := a.app.PatchPack(c.Request.Context(), *id, f)
+		value, err := a.app.PatchPack(c.Request.Context(), *id, f, nil)
 		a.respond(c, value, err)
 
 		return
 	}
 
 	var f service.PackForm
-
-	if c.ContentType() == "multipart/form-data" {
-		a.generatePackWithCover(c)
-		return
-	}
 
 	if err := decode(c, &f); err != nil {
 		a.respond(c, nil, err)

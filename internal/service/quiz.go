@@ -32,6 +32,8 @@ type PackForm struct {
 	Shuffling     string            `json:"shuffling,omitempty"`
 	Maps          []QuestionVariant `json:"maps,omitzero"`
 	Rounds        []RoundSettings   `json:"rounds,omitzero"`
+	Selections    []QuizSelection   `json:"selections,omitempty"`
+	ChooseTags    bool              `json:"choose_tags_on_launch,omitempty"`
 }
 
 // Generate собирает полные раунды; не обращается к внешним источникам.
@@ -428,16 +430,36 @@ func artistInitial(c domain.Candidate) domain.Question {
 	}
 }
 
-// PackPatch задаёт частичное изменение описания пакета.
+// PackPatch задаёт частичное изменение оформления пакета.
 type PackPatch struct {
 	Name        *string   `json:"name"`
 	Description *string   `json:"description"`
 	Tags        *[]string `json:"tags"`
+	RemoveCover bool      `json:"remove_cover"`
 }
 
-// PatchPack сохраняет вопросы и выбранные интервалы при изменении описания пакета.
-func (a *App) PatchPack(ctx context.Context, id uuid.UUID, f PackPatch) (domain.QuizPack, error) {
-	var p domain.QuizPack
+// PatchPack сохраняет вопросы и выбранные интервалы при изменении оформления пакета.
+func (a *App) PatchPack(ctx context.Context, id uuid.UUID, f PackPatch, cover io.Reader) (domain.QuizPack, error) {
+	var (
+		p     domain.QuizPack
+		image domain.Download
+	)
+
+	if cover != nil {
+		if f.RemoveCover {
+			return p, fmt.Errorf("%w: выберите замену или удаление обложки", domain.ErrInvalid)
+		}
+
+		settings, err := a.Settings(ctx)
+		if err != nil {
+			return p, err
+		}
+
+		image, err = a.stageMediaUpload(ctx, settings, mediaUpload{resource: "quiz-packs", body: cover})
+		if err != nil {
+			return p, err
+		}
+	}
 
 	err := a.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
 		var err error
@@ -463,9 +485,21 @@ func (a *App) PatchPack(ctx context.Context, id uuid.UUID, f PackPatch) (domain.
 			return err
 		}
 
+		if cover != nil {
+			if _, err := tx.Downloads.SaveUpload(ctx, image); err != nil {
+				return err
+			}
+
+			p.CoverDownloadID = &image.ID
+		} else if f.RemoveCover {
+			p.CoverDownloadID = nil
+		}
 		return tx.Packs.Update(ctx, p)
 	})
 	if err != nil {
+		if cover != nil {
+			a.cleanupUpload(ctx, image)
+		}
 		return p, err
 	}
 

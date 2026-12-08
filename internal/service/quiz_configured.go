@@ -74,6 +74,7 @@ func configuredPools(ctx context.Context, packs store.PackRepository, round roun
 		input := roundInput{Kind: spec.materialKind(), Tag: tag, Pack: domain.QuizPack{Difficulty: spec.difficulty}, Settings: settings}
 		pools[i].filter = input.pickFilter()
 		pools[i].filter.IncludeTags, pools[i].filter.ExcludeTags = spec.include, spec.exclude
+		pools[i].filter.TagsOnArtist = spec.tagScope == "artist"
 		pools[i].filter.StartYear, pools[i].filter.EndYear = spec.startYear, spec.endYear
 		if pools[i].filter.UsesAudio() {
 			var err error
@@ -87,6 +88,12 @@ func configuredPools(ctx context.Context, packs store.PackRepository, round roun
 }
 
 func buildConfiguredRound(ctx context.Context, packs store.PackRepository, round domain.QuizRound, config roundConfig, pools []questionPool, used []uuid.UUID, offset int) (domain.QuizRound, error) {
+	if config.order != "random" {
+		if err := checkAudioAvailability(config, pools, used); err != nil {
+			return round, err
+		}
+	}
+
 	var failed int
 	for range 10 {
 		remaining := slices.Clone(used)
@@ -124,6 +131,39 @@ func buildConfiguredRound(ctx context.Context, packs store.PackRepository, round
 		}
 	}
 	return round, fmt.Errorf("%w: вариант %d — недостаточно подходящих вопросов за 10 попыток", domain.ErrInsufficient, failed)
+}
+
+func checkAudioAvailability(config roundConfig, pools []questionPool, used []uuid.UUID) error {
+	needs := make([]int, len(pools))
+	for _, variant := range config.questionOrder() {
+		needs[variant]++
+	}
+
+	for i, pool := range pools {
+		if needs[i] == 0 || !pool.filter.UsesAudio() {
+			continue
+		}
+
+		artists := make(map[uuid.UUID]struct{})
+
+		for _, track := range pool.audio {
+			if !slices.Contains(used, track.ArtistID) && (pool.filter.Kind != "track_vowels" || track.HasConsonant) {
+				artists[track.ArtistID] = struct{}{}
+			}
+		}
+
+		if len(artists) < needs[i] {
+			label := fmt.Sprintf("вариант %d", i+1)
+			if config.selection != "" {
+				label = fmt.Sprintf("подборка «%s», %s", config.selection, label)
+			}
+
+			return fmt.Errorf("%w: %s — нужно %d исполнителей с подходящим аудио, доступно %d",
+				domain.ErrInsufficient, label, needs[i], len(artists))
+		}
+	}
+
+	return nil
 }
 
 func (p questionPool) pick(ctx context.Context, packs store.PackRepository, spec questionConfig, excluded []uuid.UUID, previous string, lookahead int) (domain.Candidate, error) {

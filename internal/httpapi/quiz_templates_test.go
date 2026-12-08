@@ -4,7 +4,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"devkeeper.com/quiz/internal/domain"
 	"devkeeper.com/quiz/internal/httpapi"
@@ -80,4 +84,72 @@ func TestQuizTemplateGeneration(t *testing.T) {
 	call("POST", "/api/v1/quiz-packs", `{"name":"Тег удалён","rounds":[{"defaults":{"tags":{"ex":["no-such-tag"]}}}]}`, 400)
 	call("POST", "/api/v1/quiz-packs", `{"name":"Мало кандидатов","rounds":[{"question_num":2,"defaults":{"tags":{"in":["ru"]}}}]}`, 422)
 	call("POST", "/api/v1/quiz-templates", `{"name":"Неверная квота","settings":{"rounds":[{"question_num":2,"shuffling":"shuffle","maps":[{"count":1}]}]}}`, 400)
+}
+
+func TestSharedQuizSelection(t *testing.T) {
+	pool, uow := testutil.Database(t)
+	for i := range 34 {
+		seedHTTPTrack(t, pool, i)
+	}
+
+	if _, err := pool.Exec(t.Context(), `UPDATE artists SET tags=CASE
+        WHEN split_part(name,' ',2)::int < 17 THEN ARRAY['rock','ru'] ELSE ARRAY['rock'] END`); err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	call := client(t, httpapi.Router(service.New(uow, logger, ""), logger))
+
+	const settings = `{
+		"name":"Пополам","choose_tags_on_launch":true,
+		"selections":[{"id":"rock","name":"Рок","tag_scope":"artist","shuffling":"one-by-one",
+			"maps":[{"tags":{"in":["rock","ru"]}},{"tags":{"in":["rock"],"ex":["ru"]}}]}],
+		"rounds":[
+			{"question_num":30,"selection_id":"rock","defaults":{"difficulty":"easy"}},
+			{"question_num":4,"selection_id":"rock","shuffling":"blocks","defaults":{"difficulty":"hard","timing":{"guess":12}}}
+		]
+	}`
+
+	var template store.QuizTemplate
+
+	form := fmt.Sprintf(`{"name":"Рок","settings":%s}`, settings)
+	decodeResult(t, call("POST", "/api/v1/quiz-templates", form, 201), &template)
+
+	var saved service.PackForm
+
+	decodeResult(t, template.Settings, &saved)
+
+	if !saved.ChooseTags {
+		t.Fatal("шаблон не сохранил выбор тегов при запуске")
+	}
+
+	var pack domain.QuizPack
+
+	decodeResult(t, call("POST", "/api/v1/quiz-packs", string(template.Settings), 201), &pack)
+
+	if len(pack.Rounds) != 2 || len(pack.Rounds[0].Questions) != 30 || len(pack.Rounds[1].Questions) != 4 {
+		t.Fatalf("неверный состав пакета: %+v", pack)
+	}
+
+	used := make(map[uuid.UUID]bool)
+
+	for roundIndex, round := range pack.Rounds {
+		for i, question := range round.Questions {
+			artist, err := strconv.Atoi(strings.TrimPrefix(question.Answer, "Исполнитель "))
+			russian := (roundIndex == 0 && i%2 == 0) || (roundIndex == 1 && i < 2)
+
+			if err != nil || (artist < 17) != russian || used[question.ArtistID] {
+				t.Fatalf("раунд %d, позиция %d: не соблюдены порядок или уникальность: %v", roundIndex+1, i+1, question.Answer)
+			}
+
+			used[question.ArtistID] = true
+		}
+	}
+
+	bad := strings.Replace(settings, `"tag_scope":"artist"`, `"tag_scope":"material"`, 1)
+
+	response := call("POST", "/api/v1/quiz-packs", bad, 422)
+	if !strings.Contains(string(response), "доступно 0") {
+		t.Fatalf("не указано число доступных исполнителей: %s", response)
+	}
 }
