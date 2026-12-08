@@ -304,11 +304,17 @@ func makeTimedQuestion(kind string, c domain.Candidate, seconds int) (domain.Que
 	}
 	cleanAlbums := make([]string, 0, len(c.AlbumNames))
 	albumRefs := make([]uuid.UUID, 0, len(c.AlbumIDs))
+	albumPlays := make([]materialPlay, 0, len(c.AlbumNames))
 
 	for i, name := range c.AlbumNames {
 		name = cleanQuestionName(name)
 		if name != "" && !slices.Contains(cleanAlbums, name) {
 			cleanAlbums = append(cleanAlbums, name)
+			metric := materialPlay{Kind: "album", Name: name}
+			if i < len(c.AlbumPlays) {
+				metric.YtPlays = c.AlbumPlays[i]
+			}
+			albumPlays = append(albumPlays, metric)
 
 			if i < len(c.AlbumIDs) {
 				albumRefs = append(albumRefs, c.AlbumIDs[i])
@@ -323,6 +329,16 @@ func makeTimedQuestion(kind string, c domain.Candidate, seconds int) (domain.Que
 	q := builder(c)
 	q.ArtistID = c.Artist.ID
 	q.AnswerInfo = map[string]any{"artist": c.Artist.Name, "track": c.Track.Name, "album": c.Album.Name}
+	switch kind {
+	case "artist_by_albums":
+		q.AnswerInfo["material_plays"] = albumPlays
+	case "artist_by_cover":
+		q.AnswerInfo["material_plays"] = []materialPlay{{Kind: "album", Name: c.Album.Name, YtPlays: c.Album.YtPlays}}
+	case "artist_by_logo":
+		q.AnswerInfo["material_plays"] = []materialPlay{{Kind: "artist", Name: c.Artist.Name, YtPlays: c.Artist.YtPlays}}
+	default:
+		q.AnswerInfo["material_plays"] = []materialPlay{{Kind: "track", Name: c.Track.Name, YtPlays: c.Track.YtPlays}}
+	}
 
 	if kind == "artist_by_cover" {
 		q.AlbumID = &c.Album.ID
@@ -354,6 +370,12 @@ func makeTimedQuestion(kind string, c domain.Candidate, seconds int) (domain.Que
 	q.SoundDownloadID, q.TrackStartSec, q.TrackFinishSec = &c.Sound.ID, &start, &finish
 
 	return q, nil
+}
+
+type materialPlay struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name"`
+	YtPlays *int64 `json:"yt_plays"`
 }
 
 func artistByAlbums(c domain.Candidate) domain.Question {

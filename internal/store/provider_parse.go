@@ -10,33 +10,36 @@ import (
 )
 
 // ClaimProvider забирает исполнителя и обрабатывает его не чаще раза за прогон.
-func (r ArtistRepository) ClaimProvider(ctx context.Context, seconds int, startedAt time.Time, provider string) (domain.Artist, error) {
+func (r ArtistRepository) ClaimProvider(ctx context.Context, seconds int, startedAt time.Time, provider string, defaults []domain.CatalogTarget) (domain.Artist, error) {
 	id, err := one[struct{ ID uuid.UUID }](ctx, r.db, `UPDATE artists SET status='processing',
         provider_parsed=provider_parsed OR NOT excluded_from_quiz,
         lease_until=now()+make_interval(secs=>$1),updated_at=now() WHERE id=(
         SELECT a.id FROM artists a JOIN catalog_artists c ON c.id=a.id
-        CROSS JOIN LATERAL (SELECT 1+count(*) AS n FROM unnest($4::bigint[]) AS threshold
-            WHERE threshold<=a.yt_subs) AS album_limit
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(a.target_tracks_num,t.tracks) AS tracks,COALESCE(a.target_albums_num,t.albums) AS albums
+            FROM jsonb_to_recordset($4::jsonb) AS t(subscribers bigint,tracks integer,albums integer)
+            WHERE t.subscribers<=COALESCE(a.yt_subs,0) ORDER BY t.subscribers DESC LIMIT 1
+        ) target
         WHERE (NOT a.excluded_from_quiz AND ((a.status='processing' AND a.lease_until<now()) OR (a.updated_at <= $2 AND (
             a.status IN ('created','error','errored') OR
             (a.status IN ('partial','parsed') AND (($3='yt_music' AND a.yt_music_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM artist_provider_lists WHERE artist_id=a.id AND provider='yt_music' AND kind='tracks_ranked_20'
-            )) OR c.status IN ('partial','manual') OR EXISTS (
+            )) OR cardinality(array_remove(array_remove(c.missing_fields,'tracks'),'albums'))>0 OR EXISTS (
                 SELECT 1 FROM catalog_albums al JOIN artist_to_album link ON link.album_id=al.id
                 WHERE link.artist_id=a.id AND cardinality(al.missing_fields)>0
             ) OR EXISTS (
                 SELECT 1 FROM catalog_tracks t WHERE t.artist_id=a.id AND cardinality(t.missing_fields)>0
-            ) OR (
-                (SELECT count(*) FROM artist_to_album WHERE artist_id=a.id)<album_limit.n
-                AND NOT EXISTS (SELECT 1 FROM artist_provider_lists
-                    WHERE artist_id=a.id AND provider=$3 AND kind='albums' AND artist_provider_lists.album_limit>=album_limit.n)
-            )))
+            ) OR EXISTS (
+                SELECT 1 FROM (VALUES ('tracks',a.tracks,target.tracks),('albums',a.albums,target.albums)) tally(kind,actual,goal)
+                WHERE actual<goal AND NOT EXISTS (SELECT 1 FROM artist_provider_lists l
+                    WHERE l.artist_id=a.id AND l.provider=$3 AND l.kind=tally.kind AND l.checked_target>=tally.goal)
+            ) OR a.target_tracks_num IS NULL OR a.target_albums_num IS NULL))
         )))) OR (a.excluded_from_quiz AND $3='yt_music' AND (
             (a.status='processing' AND a.lease_until<now()) OR
             (a.yt_music_id IS NULL AND a.updated_at <= $2 AND a.status IN ('created','error','errored'))
         ))
         ORDER BY CASE WHEN a.status='created' THEN 1 ELSE 0 END,a.created_at,a.id
-        FOR UPDATE OF a SKIP LOCKED LIMIT 1) RETURNING id`, []any{seconds, startedAt, provider, domain.AlbumSubscriberThresholds()})
+        FOR UPDATE OF a SKIP LOCKED LIMIT 1) RETURNING id`, []any{seconds, startedAt, provider, defaults})
 	if err != nil {
 		return domain.Artist{}, err
 	}
@@ -64,7 +67,8 @@ func (r ArtistRepository) FillProvider(ctx context.Context, a domain.Artist) err
 // FinishProvider освобождает захват после сохранения результатов провайдера.
 func (r ArtistRepository) FinishProvider(ctx context.Context, id uuid.UUID, message string) error {
 	return execute(ctx, r.db, `UPDATE artists SET status=CASE WHEN $2<>'' THEN 'error'
-        WHEN EXISTS (SELECT 1 FROM catalog_artists WHERE id=$1 AND cardinality(missing_fields)>0)
+        WHEN tracks<target_tracks_num OR albums<target_albums_num
+        OR EXISTS (SELECT 1 FROM catalog_artists WHERE id=$1 AND cardinality(missing_fields)>0)
         THEN 'partial' ELSE 'parsed' END,
         error=$2,lease_until=NULL,updated_at=now() WHERE id=$1 AND status='processing'`, []any{id, message})
 }
@@ -77,9 +81,11 @@ func (r ArtistRepository) ResetTrackRanking(ctx context.Context, id uuid.UUID) e
 }
 
 // ProviderLists читает списки, которые провайдер уже вернул без ошибки.
-func (r ArtistRepository) ProviderLists(ctx context.Context, id uuid.UUID, provider string, albumLimit int) ([]string, error) {
+func (r ArtistRepository) ProviderLists(ctx context.Context, id uuid.UUID, provider string, trackTarget, albumTarget int) ([]string, error) {
 	rows, err := query[struct{ Kind string }](ctx, r.db, `SELECT kind FROM artist_provider_lists
-        WHERE artist_id=$1 AND provider=$2 AND (kind<>'albums' OR album_limit >= $3)`, []any{id, provider, albumLimit})
+        WHERE artist_id=$1 AND provider=$2
+        AND checked_target >= CASE kind WHEN 'tracks' THEN $3 WHEN 'albums' THEN $4 ELSE 0 END`,
+		[]any{id, provider, trackTarget, albumTarget})
 	kinds := make([]string, 0, len(rows))
 	for _, row := range rows {
 		kinds = append(kinds, row.Kind)
@@ -88,10 +94,10 @@ func (r ArtistRepository) ProviderLists(ctx context.Context, id uuid.UUID, provi
 }
 
 // FinishProviderList фиксирует завершённую выборку источника, включая пустой результат.
-func (r ArtistRepository) FinishProviderList(ctx context.Context, id uuid.UUID, provider, kind string, albumLimit int) error {
-	_, err := r.db.Exec(ctx, `INSERT INTO artist_provider_lists(artist_id,provider,kind,album_limit)
+func (r ArtistRepository) FinishProviderList(ctx context.Context, id uuid.UUID, provider, kind string, target int) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO artist_provider_lists(artist_id,provider,kind,checked_target)
         VALUES($1,$2,$3,$4) ON CONFLICT (artist_id,provider,kind) DO UPDATE
-        SET album_limit=GREATEST(artist_provider_lists.album_limit,excluded.album_limit)`, id, provider, kind, albumLimit)
+        SET checked_target=GREATEST(artist_provider_lists.checked_target,excluded.checked_target)`, id, provider, kind, target)
 	return translate(err)
 }
 

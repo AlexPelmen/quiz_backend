@@ -164,6 +164,9 @@ func (a *App) parseNext(ctx context.Context, s domain.Settings) error {
 		return err
 	}
 
+	if run.Provider == domain.AnalysisProvider {
+		return a.runAnalysis(ctx, run, s)
+	}
 	if run.Provider != "" {
 		return a.runProvider(ctx, run, s)
 	}

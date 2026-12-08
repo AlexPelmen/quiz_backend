@@ -53,9 +53,9 @@ func (r PackRepository) Pick(ctx context.Context, excluded []uuid.UUID, filter P
 		sql, args = rankCandidates(`SELECT DISTINCT ON (name) id,name,yt_plays,asked,guessed
             FROM catalog_albums WHERE artist_id=$1 AND NOT excluded_from_quiz AND strpos(lower(name),lower($2))=0
 			`+materialFilter("tags", "release_date", 3)+` ORDER BY name,yt_plays DESC NULLS LAST,id`,
-			"e.id,e.name", filter, append([]any{artist.ID, artist.Name}, materialArgs...))
-		err = r.db.QueryRow(ctx, "SELECT array_agg(name),array_agg(id) FROM ("+sql+" LIMIT 10) picked", args...).
-			Scan(&c.AlbumNames, &c.AlbumIDs)
+			"e.id,e.name,e.yt_plays", filter, append([]any{artist.ID, artist.Name}, materialArgs...))
+		err = r.db.QueryRow(ctx, "SELECT array_agg(name),array_agg(id),array_agg(yt_plays) FROM ("+sql+" LIMIT 10) picked", args...).
+			Scan(&c.AlbumNames, &c.AlbumIDs, &c.AlbumPlays)
 
 		return c, err
 	default:

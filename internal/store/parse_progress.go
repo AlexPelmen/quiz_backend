@@ -53,6 +53,10 @@ func (r AlbumRepository) SaveShortlist(ctx context.Context, artist uuid.UUID, al
 
 // SaveShortlist сохраняет подтверждённую подборку популярных треков исполнителя.
 func (r TrackRepository) SaveShortlist(ctx context.Context, artist uuid.UUID, tracks []uuid.UUID) error {
+	if len(tracks) == 0 {
+		_, err := r.db.Exec(ctx, "DELETE FROM artist_track_shortlists WHERE artist_id=$1", artist)
+		return translate(err)
+	}
 	return execute(ctx, r.db, `INSERT INTO artist_track_shortlists(artist_id,track_ids) VALUES ($1,$2)
         ON CONFLICT(artist_id) DO UPDATE SET track_ids=EXCLUDED.track_ids`, []any{artist, tracks})
 }
@@ -75,8 +79,8 @@ const cleanupCandidates = `
     JOIN artist_to_album owner ON owner.artist_id=s.artist_id AND owner.is_primary
     JOIN albums al ON al.id=owner.album_id
     WHERE NOT (al.id=ANY(s.album_ids))
-      AND cardinality(s.album_ids)=1+(SELECT count(*) FROM unnest($1::bigint[]) AS threshold
-                                      WHERE threshold<=a.yt_subs)
+      AND cardinality(s.album_ids)=COALESCE(a.target_albums_num,
+          1+(SELECT count(*) FROM unnest($1::bigint[]) AS threshold WHERE threshold<=a.yt_subs))
       AND cardinality(s.album_ids)=(SELECT count(*) FROM artist_to_album kept
              WHERE kept.artist_id=s.artist_id AND kept.album_id=ANY(s.album_ids))`
 

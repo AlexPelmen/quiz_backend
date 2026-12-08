@@ -31,7 +31,8 @@ func TestCatalogMetricsMigration(t *testing.T) {
 	artistID := uuid.MustParse("00000000-0000-0000-0000-000000000003")
 
 	artist, err := uow.Artists.Get(ctx, artistID)
-	if err != nil || !artist.ExcludedFromQuiz || artist.Asked != 0 || artist.YtPlays != nil {
+	if err != nil || !artist.ExcludedFromQuiz || artist.Asked != 0 || artist.YtPlays != nil ||
+		artist.Tracks != 1 || artist.Albums != 1 || artist.TargetTracksNum != nil || artist.TargetAlbumsNum != nil {
 		t.Fatalf("исполнитель: %+v %v", artist, err)
 	}
 

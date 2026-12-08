@@ -1,6 +1,9 @@
 package auth
 
-import "testing"
+import (
+	"net/http/httptest"
+	"testing"
+)
 
 func TestParsingPermissionsAndSystemLogs(t *testing.T) {
 	u := User{Role: "player", Permissions: []string{"parsing"}}
@@ -12,5 +15,17 @@ func TestParsingPermissionsAndSystemLogs(t *testing.T) {
 	}
 	if !(User{Role: "admin"}).Can("system-logs") {
 		t.Fatal("администратор не видит логи")
+	}
+}
+
+func TestAnalysisSectionPermissions(t *testing.T) {
+	analyst := User{Permissions: []string{"analysis"}}
+	parser := User{Permissions: []string{"parsing"}}
+	for _, path := range []string{"analysis/settings", "analysis/runs"} {
+		req := httptest.NewRequest("GET", "/api/v1/"+path, nil)
+		section := requiredSection(req.Method, path)
+		if section != "analysis" || !allowedSection(analyst, section, req) || allowedSection(parser, section, req) {
+			t.Errorf("неверное право для %s: %q", path, section)
+		}
 	}
 }

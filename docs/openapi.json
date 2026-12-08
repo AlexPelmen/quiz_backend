@@ -1591,6 +1591,61 @@
         }
       }
     },
+    "/api/v1/analysis/settings": {
+      "get": {
+        "summary": "Таблицы целей каталога",
+        "description": "Требуется право analysis.",
+        "responses": {
+          "200": {
+            "description": "Сохранённые правила",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalysisSettings" } } }
+          },
+          "403": { "description": "Нет права analysis" }
+        }
+      },
+      "put": {
+        "summary": "Сохранить таблицы целей каталога",
+        "description": "Требуется право analysis. Первая совпавшая таблица тега задаёт обе цели.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalysisSettings" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Правила сохранены",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalysisSettings" } } }
+          },
+          "400": { "description": "Некорректная таблица или неизвестный тег" },
+          "403": { "description": "Нет права analysis" }
+        }
+      }
+    },
+    "/api/v1/analysis/runs": {
+      "get": {
+        "summary": "Последние запуски анализа",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Запуски от новых к старым. processed — число обработанных исполнителей, fields — число исполнителей с изменившимися целями.",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ParseRun" } } } }
+          },
+          "403": { "description": "Нет права analysis" }
+        }
+      },
+      "post": {
+        "summary": "Поставить анализ каталога в очередь",
+        "responses": {
+          "201": {
+            "description": "Анализ поставлен в очередь",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ParseRun" } } }
+          },
+          "403": { "description": "Нет права analysis" },
+          "409": { "description": "Анализ или парсинг уже запущен" }
+        }
+      }
+    },
     "/api/v1/parsing-runs": {
       "get": {
         "summary": "Список parsing-runs",
@@ -5648,6 +5703,36 @@
         },
         "additionalProperties": false
       },
+      "CatalogTarget": {
+        "type": "object",
+        "required": ["subscribers", "tracks", "albums"],
+        "properties": {
+          "subscribers": { "type": "integer", "format": "int64", "minimum": 0 },
+          "tracks": { "type": "integer", "format": "int32", "minimum": 1 },
+          "albums": { "type": "integer", "format": "int32", "minimum": 1 }
+        }
+      },
+      "AnalysisSettings": {
+        "type": "object",
+        "required": ["default", "tags"],
+        "properties": {
+          "default": {
+            "type": "array", "minItems": 1, "items": { "$ref": "#/components/schemas/CatalogTarget" }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["tag_id", "rows"],
+              "properties": {
+                "tag_id": { "type": "string", "format": "uuid" },
+                "rows": { "type": "array", "minItems": 1, "items": { "$ref": "#/components/schemas/CatalogTarget" } }
+              }
+            }
+          }
+        },
+        "description": "В каждой таблице нужна строка от 0 подписчиков. Пороги и теги уникальны в пределах соответствующих списков."
+      },
       "Artist": {
         "type": "object",
         "properties": {
@@ -5773,6 +5858,10 @@
             "format": "int64",
             "minimum": 0
           },
+          "target_tracks_num": { "type": ["integer", "null"], "minimum": 1, "readOnly": true },
+          "target_albums_num": { "type": ["integer", "null"], "minimum": 1, "readOnly": true },
+          "tracks": { "type": "integer", "minimum": 0, "readOnly": true },
+          "albums": { "type": "integer", "minimum": 0, "readOnly": true },
           "members_known": {
             "type": "boolean"
           }
@@ -6118,7 +6207,8 @@
               "yt_music",
               "genius",
               "musicbrainz",
-              "yt_music_metadata"
+              "yt_music_metadata",
+              "catalog_analysis"
             ]
           },
           "fields": {
@@ -6403,7 +6493,21 @@
           },
           "answer_info": {
             "type": "object",
-            "description": "Дополнительные сведения об ответе, сохранённые при создании вопроса: artist, track, album.",
+            "description": "Сведения об ответе и снимок метрик материала на момент создания вопроса.",
+            "properties": {
+              "material_plays": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["kind", "name", "yt_plays"],
+                  "properties": {
+                    "kind": { "type": "string", "enum": ["artist", "album", "track"] },
+                    "name": { "type": "string" },
+                    "yt_plays": { "type": ["integer", "null"], "format": "int64", "minimum": 0 }
+                  }
+                }
+              }
+            },
             "additionalProperties": true
           }
         },

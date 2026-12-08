@@ -291,7 +291,7 @@ func readMusicBrainz(
 }
 
 func pickStudioAlbums(candidates, groups []source.Album, limit int) []source.Album {
-	albums := make([]source.Album, 0, limit)
+	albums := make([]source.Album, 0, min(len(candidates), limit))
 	for _, album := range candidates {
 		if analyzeCatalogTitle(album.Name).excluded || !source.IsStudioAlbum(album) || slices.ContainsFunc(albums, func(old source.Album) bool {
 			return source.SameAlbum(old, album) || sameTitle(old.Name, album.Name)

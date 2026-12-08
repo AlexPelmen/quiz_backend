@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -8,6 +9,8 @@ import (
 	"github.com/google/uuid"
 
 	"devkeeper.com/quiz/internal/domain"
+	"devkeeper.com/quiz/internal/store"
+	"devkeeper.com/quiz/internal/testutil"
 )
 
 func TestClipBounds(t *testing.T) {
@@ -81,6 +84,85 @@ func TestQuestionHintsAndAnswerInfo(t *testing.T) {
 	q, err := makeQuestion("artist_by_logo", c)
 	if err != nil || q.AnswerInfo["artist"] != "Artist" || q.AnswerInfo["track"] != "Song" || q.AnswerInfo["album"] != "Album" {
 		t.Fatalf("answer info: %#v, %v", q.AnswerInfo, err)
+	}
+}
+
+func TestQuestionMaterialMetrics(t *testing.T) {
+	zero, track, audience := int64(0), int64(12), int64(24)
+	candidate := domain.Candidate{
+		Artist:     domain.Artist{Name: "Artist", YtPlays: &audience},
+		Track:      domain.Track{Name: "Song", YtPlays: &track},
+		Album:      domain.Album{Name: "Cover", YtPlays: &zero},
+		AlbumNames: []string{"First", "First (Deluxe)", "Second"},
+		AlbumPlays: []*int64{&zero, &track, nil},
+		Sound:      &domain.Download{Meta: map[string]any{"duration_seconds": float64(60)}},
+	}
+	for _, test := range []struct {
+		kind, json string
+	}{
+		{"artist_by_track", `[{"kind":"track","name":"Song","yt_plays":12}]`},
+		{"artist_by_cover", `[{"kind":"album","name":"Cover","yt_plays":0}]`},
+		{"artist_by_logo", `[{"kind":"artist","name":"Artist","yt_plays":24}]`},
+		{"artist_by_albums", `[{"kind":"album","name":"First","yt_plays":0},{"kind":"album","name":"Second","yt_plays":null}]`},
+	} {
+		question, err := makeQuestion(test.kind, candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		metrics, err := json.Marshal(question.AnswerInfo["material_plays"])
+		if err != nil || string(metrics) != test.json {
+			t.Errorf("%s: %s %v", test.kind, metrics, err)
+		}
+	}
+}
+
+func TestPackKeepsAlbumMetricSnapshot(t *testing.T) {
+	pool, uow := testutil.Database(t)
+	ctx := t.Context()
+	artistID, albumID := uuid.New(), uuid.New()
+	if _, err := uow.Artists.Create(ctx, domain.Artist{ID: artistID, Name: "Artist"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := uow.Artists.SetStatus(ctx, artistID, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	zero := int64(0)
+	for _, album := range []domain.Album{
+		{ID: albumID, ArtistID: artistID, Name: "First", SourceYtPlays: &zero},
+		{ID: uuid.New(), ArtistID: artistID, Name: "Second"},
+	} {
+		if _, err := uow.Albums.Create(ctx, album); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kind := "artist_by_albums"
+	candidate, err := uow.Packs.Pick(ctx, []uuid.UUID{}, store.PickFilter{Kind: kind})
+	if err != nil {
+		t.Fatal(err)
+	}
+	question, err := makeQuestion(kind, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packID, roundID := uuid.New(), uuid.New()
+	question.ID, question.RoundID, question.Number = uuid.New(), roundID, 1
+	pack := domain.QuizPack{ID: packID, Name: "Snapshot", Tags: []string{}, Rounds: []domain.QuizRound{
+		{ID: roundID, PackID: packID, Number: 1, Type: kind, Questions: []domain.Question{question}},
+	}}
+	if err = uow.Packs.Create(ctx, pack); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, "UPDATE albums SET source_yt_plays=99 WHERE id=$1", albumID); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := uow.Packs.Get(ctx, packID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := json.Marshal(saved.Rounds[0].Questions[0].AnswerInfo["material_plays"])
+	if err != nil || !strings.Contains(string(metrics), `"yt_plays":0`) ||
+		!strings.Contains(string(metrics), `"yt_plays":null`) || strings.Contains(string(metrics), "99") {
+		t.Fatalf("снимок изменился: %s %v", metrics, err)
 	}
 }
 

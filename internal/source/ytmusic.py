@@ -445,9 +445,12 @@ def parse_request(yt, lookup):
     if operation in ("albums_page", "albums_next"):
         return artist_album_page(yt, key, continuation=operation == "albums_next")
     if operation == "playlist":
-        tracks = parse_songs((yt.get_playlist(key, limit=20).get("tracks") or [])[:20])
+        playlist_id, _, requested = key.partition("\n")
+        limit = int(requested) if requested else 20
+        rows = (yt.get_playlist(playlist_id, limit=limit).get("tracks") or [])[:limit]
+        tracks = parse_songs(rows)
         tracks = list({track["yt_music_id"]: track for track in reversed(tracks)}.values())[::-1]
-        return {"tracks": tracks}
+        return {"tracks": tracks, "playlist_rows": len(rows)}
     if operation == "album":
         return album_details(yt.get_album(key), key)
     if operation == "song":

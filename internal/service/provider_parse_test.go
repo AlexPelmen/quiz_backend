@@ -35,7 +35,7 @@ func TestRankedTracksPreserveExistingAndManualCounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = pool.Exec(ctx, "UPDATE artists SET status='processing' WHERE id=$1", artistID); err != nil {
+	if _, err = pool.Exec(ctx, "UPDATE artists SET status='processing',target_tracks_num=3 WHERE id=$1", artistID); err != nil {
 		t.Fatal(err)
 	}
 	run, err := app.StartProviderParsing(ctx, "yt_music")
@@ -45,7 +45,7 @@ func TestRankedTracksPreserveExistingAndManualCounts(t *testing.T) {
 	otherUpdated := int64(9900000)
 	p := providerParser{app: app, artist: artist, run: run, rankedTracks: true,
 		rankedCandidates: []source.Song{{YTMusicID: &otherID, YtPlays: &otherUpdated}}}
-	if err = p.loadRows(ctx); err != nil {
+	if err = p.loadRows(ctx, uow); err != nil {
 		t.Fatal(err)
 	}
 	plays := int64(11000000)
@@ -153,7 +153,8 @@ func TestProviderKeepsArtistIDAfterCardFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := uow.Artists.Get(ctx, id)
-	if err != nil || result.Status != "parsed" || result.Country != "GB" || result.FullName != "Сохранённое имя" || searches.Load() != 1 {
+	if err != nil || result.Status != "partial" || len(result.MissingFields) != 0 || result.Country != "GB" ||
+		result.FullName != "Сохранённое имя" || searches.Load() != 1 {
 		t.Fatalf("повторный импорт: %+v, поисков %d, %v", result, searches.Load(), err)
 	}
 	saved, err = uow.Runs.Get(ctx, run.ID)

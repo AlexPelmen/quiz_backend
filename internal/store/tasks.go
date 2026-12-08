@@ -55,13 +55,13 @@ func (r RunRepository) CreateProvider(ctx context.Context, provider string) (dom
 
 // Get возвращает состояние запуска.
 func (r RunRepository) Get(ctx context.Context, id uuid.UUID) (domain.ParseRun, error) {
-	return one[domain.ParseRun](ctx, r.db, "SELECT * FROM parse_runs WHERE id=$1", []any{id})
+	return one[domain.ParseRun](ctx, r.db, "SELECT * FROM parse_runs WHERE id=$1 AND provider<>$2", []any{id, domain.AnalysisProvider})
 }
 
 // List возвращает запуски от новых к старым.
 func (r RunRepository) List(ctx context.Context, p domain.Page) ([]domain.ParseRun, error) {
-	return query[domain.ParseRun](ctx, r.db, `SELECT * FROM parse_runs
-		ORDER BY created_at DESC,id LIMIT $1 OFFSET $2`, []any{p.Limit, p.Offset})
+	return query[domain.ParseRun](ctx, r.db, `SELECT * FROM parse_runs WHERE provider<>$3
+		ORDER BY created_at DESC,id LIMIT $1 OFFSET $2`, []any{p.Limit, p.Offset, domain.AnalysisProvider})
 }
 
 // Claim захватывает очередь или восстанавливает просроченный запуск.
@@ -83,7 +83,7 @@ func (r RunRepository) Renew(ctx context.Context, run domain.ParseRun, seconds i
 func (r RunRepository) Stop(ctx context.Context, id uuid.UUID) (domain.ParseRun, error) {
 	return one[domain.ParseRun](ctx, r.db, `UPDATE parse_runs SET status=CASE
 		WHEN status='pending' THEN 'stopped' ELSE 'stopping' END, updated_at=now()
-		WHERE id=$1 AND status IN ('pending','running','stopping') RETURNING *`, []any{id})
+		WHERE id=$1 AND provider<>$2 AND status IN ('pending','running','stopping') RETURNING *`, []any{id, domain.AnalysisProvider})
 }
 
 // Finish завершает запуск и освобождает его захват.

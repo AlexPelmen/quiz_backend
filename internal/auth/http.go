@@ -195,7 +195,7 @@ func requiredSection(method, path string) string {
 	}
 
 	switch parts[0] {
-	case "artists", "albums", "tracks", "downloads", "storage", "tags", "settings", "system-logs":
+	case "artists", "albums", "tracks", "downloads", "storage", "tags", "settings", "system-logs", "analysis":
 		return parts[0]
 	case "quiz-packs", "quiz-templates":
 		return "packs"
@@ -252,7 +252,7 @@ func allowedSection(u User, section string, r *http.Request) bool {
 		}
 	}
 
-	if section == "tags" && (u.Can("artists") || u.Can("albums") || u.Can("tracks") || u.Can("packs")) {
+	if section == "tags" && (u.Can("artists") || u.Can("albums") || u.Can("tracks") || u.Can("packs") || u.Can("analysis")) {
 		return true
 	}
 

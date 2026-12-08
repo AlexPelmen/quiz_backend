@@ -20,6 +20,7 @@ type Lookup struct {
 
 // Catalog содержит подготовленные сведения источника.
 type Catalog struct {
+	PlaylistRows      int             `json:"playlist_rows,omitempty"`
 	AlbumContinuation string          `json:"album_continuation,omitempty"`
 	ArtistCandidates  []string        `json:"artist_candidates,omitempty"`
 	ArtistUnavailable bool            `json:"artist_unavailable,omitempty"`

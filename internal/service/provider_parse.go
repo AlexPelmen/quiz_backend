@@ -21,6 +21,7 @@ type providerParser struct {
 	app              *App
 	run              domain.ParseRun
 	settings         domain.Settings
+	analysis         domain.AnalysisSettings
 	artist           domain.Artist
 	genius           *source.Genius
 	mb               *source.MusicBrainz
@@ -40,7 +41,12 @@ type providerParser struct {
 var errProviderStopped = errors.New("провайдер остановлен из-за серии сбоев")
 
 func (a *App) runProvider(ctx context.Context, run domain.ParseRun, settings domain.Settings) error {
-	p := providerParser{app: a, run: run, settings: settings}
+	analysis, err := a.uow.AnalysisSettings(ctx)
+	if err != nil {
+		run.Status, run.Error = "errored", err.Error()
+		return errors.Join(err, a.uow.Runs.Finish(ctx, run))
+	}
+	p := providerParser{app: a, run: run, settings: settings, analysis: analysis}
 	switch run.Provider {
 	case "yt_music":
 	case "genius":
@@ -55,7 +61,7 @@ func (a *App) runProvider(ctx context.Context, run domain.ParseRun, settings dom
 		return a.uow.Runs.Finish(ctx, run)
 	}
 	p.event(ctx, "Запуск", run.Provider)
-	err := p.process(ctx)
+	err = p.process(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -84,7 +90,7 @@ func (p *providerParser) process(ctx context.Context) error {
 			return nil
 		}
 		p.artist, err = p.app.uow.Artists.ClaimProvider(ctx, p.settings.TaskTimeoutSeconds+30, p.run.CreatedAt,
-			p.run.Provider)
+			p.run.Provider, p.analysis.Default)
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil
 		}
@@ -148,12 +154,15 @@ func (p *providerParser) processArtist(ctx context.Context) error {
 	if p.artist.ExcludedFromQuiz {
 		return nil
 	}
-	var err error
-	p.lists, err = p.app.uow.Artists.ProviderLists(ctx, p.artist.ID, p.run.Provider, domain.AlbumImportLimit(p.artist.YtSubs))
-	if err != nil {
+	if p.run.Provider != "yt_music" || p.artist.YtSubs != nil || p.artist.YTMusicID == nil {
+		if err := p.initializeTargets(ctx, p.app.uow); err != nil {
+			return err
+		}
+	}
+	if err := p.loadLists(ctx); err != nil {
 		return err
 	}
-	if err = p.loadRows(ctx); err != nil {
+	if err := p.loadRows(ctx, p.app.uow); err != nil {
 		return err
 	}
 	switch p.run.Provider {
@@ -164,6 +173,40 @@ func (p *providerParser) processArtist(ctx context.Context) error {
 	default:
 		return p.parseMusicBrainz(ctx)
 	}
+}
+
+func (p *providerParser) targets() (tracks, albums int) {
+	rules := p.analysis
+	if len(rules.Default) == 0 {
+		rules = domain.DefaultAnalysisSettings()
+	}
+	tracks, albums = rules.InitialTargets(p.artist.YtSubs)
+	if p.artist.TargetTracksNum != nil {
+		tracks = *p.artist.TargetTracksNum
+	}
+	if p.artist.TargetAlbumsNum != nil {
+		albums = *p.artist.TargetAlbumsNum
+	}
+	return tracks, albums
+}
+
+func (p *providerParser) initializeTargets(ctx context.Context, db *store.UnitOfWork) error {
+	if p.artist.TargetTracksNum != nil && p.artist.TargetAlbumsNum != nil {
+		return nil
+	}
+	tracks, albums := p.targets()
+	if err := db.Artists.SetInitialTargets(ctx, p.artist, tracks, albums); err != nil {
+		return err
+	}
+	p.artist.TargetTracksNum, p.artist.TargetAlbumsNum = &tracks, &albums
+	return nil
+}
+
+func (p *providerParser) loadLists(ctx context.Context) error {
+	tracks, albums := p.targets()
+	var err error
+	p.lists, err = p.app.uow.Artists.ProviderLists(ctx, p.artist.ID, p.run.Provider, tracks, albums)
+	return err
 }
 
 func (p *providerParser) event(ctx context.Context, stage, message string) {
@@ -286,11 +329,11 @@ func providerFailureKind(err error) string {
 	}
 }
 
-func (p *providerParser) loadRows(ctx context.Context) error {
+func (p *providerParser) loadRows(ctx context.Context, db *store.UnitOfWork) error {
 	p.albums, p.tracks = nil, nil
 	page := domain.Page{ArtistID: &p.artist.ID, Limit: 200}
 	for {
-		rows, err := p.app.uow.Albums.List(ctx, page)
+		rows, err := db.Albums.List(ctx, page)
 		if err != nil {
 			return err
 		}
@@ -306,7 +349,7 @@ func (p *providerParser) loadRows(ctx context.Context) error {
 	}
 	page.Offset = 0
 	for {
-		rows, err := p.app.uow.Tracks.List(ctx, page)
+		rows, err := db.Tracks.List(ctx, page)
 		if err != nil {
 			return err
 		}

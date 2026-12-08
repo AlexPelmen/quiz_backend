@@ -110,7 +110,8 @@ func TestYouTubeArtistMergeAndQuizExclusion(t *testing.T) {
 	if _, err = uow.Artists.Get(ctx, duplicate); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("дубль остался: %v", err)
 	}
-	if found, err := uow.Artists.Get(ctx, old); err != nil || found.ExcludedFromQuiz || found.Name != "Original" {
+	if found, err := uow.Artists.Get(ctx, old); err != nil || found.ExcludedFromQuiz || found.Name != "Original" ||
+		found.Tracks != 1 || found.Albums != 1 {
 		t.Fatalf("старая карточка: %+v, %v", found, err)
 	}
 	var references, activeQuestion bool

@@ -63,14 +63,14 @@ func (g *Genius) Artist(ctx context.Context, id int64) (Catalog, error) {
 }
 
 // Albums запрашивает страницу альбомов.
-func (g *Genius) Albums(ctx context.Context, id int64) ([]Album, error) {
+func (g *Genius) Albums(ctx context.Context, id int64, page int) ([]Album, bool, error) {
 	var response struct {
 		Response struct {
 			Albums []Album `json:"albums"`
 		} `json:"response"`
 	}
-	err := g.web.get(ctx, fmt.Sprintf("/artists/%d/albums?per_page=20&page=1", id), &response)
-	return response.Response.Albums, err
+	err := g.web.get(ctx, fmt.Sprintf("/artists/%d/albums?per_page=20&page=%d", id, page), &response)
+	return response.Response.Albums, len(response.Response.Albums) == 20, err
 }
 
 // Album запрашивает карточку альбома.

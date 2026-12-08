@@ -55,7 +55,7 @@ func TestYouTubeReleaseLookupReadsAtMostThreePages(t *testing.T) {
 		{Albums: []source.Album{{YTMusicID: &third, Name: "Third", ReleaseDate: "2003"}}, AlbumContinuation: "page4"},
 	}
 	wantCursor := "page2"
-	albums, ok, err := readYTReleasePages(tracks, []source.Album{{Name: "Top ranked"}}, wantCursor,
+	albums, ok, err := readYTReleasePages(tracks, []source.Album{{Name: "Top ranked"}}, wantCursor, 0,
 		func(page int, cursor string) (source.Catalog, bool, error) {
 			if len(pages) == 0 || page != 4-len(pages) || cursor != wantCursor {
 				t.Fatalf("неожиданная страница %d", page)

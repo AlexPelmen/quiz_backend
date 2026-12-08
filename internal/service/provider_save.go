@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
@@ -17,6 +16,11 @@ func (p *providerParser) save(ctx context.Context, c source.Catalog, mb source.E
 	err := p.app.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
 		if err := p.saveArtist(ctx, tx, c, mb); err != nil {
 			return err
+		}
+		if p.artist.Tracks != len(p.tracks) || p.artist.Albums != len(p.albums) {
+			if err := p.loadRows(ctx, tx); err != nil {
+				return err
+			}
 		}
 		for _, album := range c.Albums {
 			if err := p.saveAlbum(ctx, tx, album); err != nil {
@@ -48,22 +52,30 @@ func (p *providerParser) save(ctx context.Context, c source.Catalog, mb source.E
 			}
 		}
 		if p.rankedTracks && len(c.Tracks) > 0 {
+			target, _ := p.targets()
 			var ids []uuid.UUID
 			for _, song := range c.Tracks {
 				index := slices.IndexFunc(p.tracks, func(t domain.TrackWithStatus) bool {
 					return t.YTMusicID != nil && song.YTMusicID != nil && *t.YTMusicID == *song.YTMusicID
 				})
-				if index < 0 || slices.Contains(ids, p.tracks[index].ID) {
-					return fmt.Errorf("не удалось сохранить подборку популярных треков")
+				if index >= 0 && !slices.Contains(ids, p.tracks[index].ID) {
+					ids = append(ids, p.tracks[index].ID)
+					if len(ids) == target {
+						break
+					}
 				}
-				ids = append(ids, p.tracks[index].ID)
 			}
 			if err := tx.Tracks.SaveShortlist(ctx, p.artist.ID, ids); err != nil {
 				return err
 			}
 		}
+		tracks, albums := p.targets()
 		for _, kind := range lists {
-			if err := tx.Artists.FinishProviderList(ctx, p.artist.ID, p.run.Provider, kind, domain.AlbumImportLimit(p.artist.YtSubs)); err != nil {
+			target := tracks
+			if kind == "albums" {
+				target = albums
+			}
+			if err := tx.Artists.FinishProviderList(ctx, p.artist.ID, p.run.Provider, kind, target); err != nil {
 				return err
 			}
 		}
@@ -112,6 +124,9 @@ func (p *providerParser) saveArtist(ctx context.Context, tx *store.UnitOfWork, c
 		return err
 	}
 	p.artist = updated
+	if err := p.initializeTargets(ctx, tx); err != nil {
+		return err
+	}
 	p.run.Fields += newFields(
 		old.FullName == "" && updated.FullName != "", old.Country == "" && updated.Country != "",
 		!old.MembersKnown && updated.MembersKnown, old.YtSubs == nil && updated.YtSubs != nil,
@@ -147,8 +162,11 @@ func (p *providerParser) saveAlbum(ctx context.Context, tx *store.UnitOfWork, al
 	var old domain.Album
 	if index >= 0 {
 		old = p.albums[index]
-	} else if len(p.albums) >= domain.AlbumImportLimit(p.artist.YtSubs) || !source.IsStudioAlbum(album) {
-		return nil
+	} else {
+		_, target := p.targets()
+		if len(p.albums) >= target || !source.IsStudioAlbum(album) {
+			return nil
+		}
 	}
 	title := album.Name
 	album.Name = firstKnown(old.Name, album.Name)
@@ -222,8 +240,11 @@ func (p *providerParser) saveTrack(ctx context.Context, tx *store.UnitOfWork, so
 			trackTitleKey(track.Name) == trackTitleKey(song.Title)
 	}) {
 		return nil
-	} else if song.Title == "" || (!p.rankedTracks && len(p.tracks) >= ParseTrackLimit(p.artist.YtSubs)) {
-		return nil
+	} else {
+		target, _ := p.targets()
+		if song.Title == "" || len(p.tracks) >= target {
+			return nil
+		}
 	}
 	data := domain.Track{ID: uuid.New(), ArtistID: p.artist.ID, Name: firstKnown(old.Name, song.Title),
 		GeniusID: optionalID(song.ID), YTMusicID: song.YTMusicID, MusicBrainzID: song.MusicBrainzID,

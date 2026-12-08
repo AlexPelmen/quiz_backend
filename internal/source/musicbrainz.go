@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -164,9 +165,16 @@ func (m *MusicBrainz) EnrichByID(ctx context.Context, id string) (Enrichment, er
 	return r, nil
 }
 
-// Albums получает одним запросом типы и даты релизов без треклистов.
+// Albums получает первую страницу релизов без треклистов.
 func (m *MusicBrainz) Albums(ctx context.Context, id string) ([]Album, error) {
+	albums, _, err := m.AlbumPage(ctx, id, 0)
+	return albums, err
+}
+
+// AlbumPage получает страницу релизов и смещение следующей страницы.
+func (m *MusicBrainz) AlbumPage(ctx context.Context, id string, offset int) ([]Album, int, error) {
 	var response struct {
+		Count  int `json:"release-group-count"`
 		Groups []struct {
 			ID        string   `json:"id"`
 			Title     string   `json:"title"`
@@ -180,8 +188,11 @@ func (m *MusicBrainz) Albums(ctx context.Context, id string) ([]Album, error) {
 		"artist": {id}, "type": {"album"}, "limit": {"100"}, "fmt": {"json"},
 		"release-group-status": {"website-default"},
 	}
+	if offset > 0 {
+		params.Set("offset", strconv.Itoa(offset))
+	}
 	if err := m.api.get(ctx, "/release-group?"+params.Encode(), &response); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	albums := make([]Album, 0, len(response.Groups))
@@ -199,7 +210,7 @@ func (m *MusicBrainz) Albums(ctx context.Context, id string) ([]Album, error) {
 		albums = append(albums, Album{Name: group.Title, Type: kind, MusicBrainzID: group.ID, ReleaseDate: group.Date})
 	}
 
-	return albums, nil
+	return albums, nextMusicBrainzPage(offset, len(response.Groups), response.Count), nil
 }
 
 // AlbumCovers ищет обложки только для выбранных альбомов без ссылки.
@@ -237,6 +248,7 @@ type mbRecording struct {
 }
 
 type mbRecordings struct {
+	Count      int           `json:"recording-count"`
 	Recordings []mbRecording `json:"recordings"`
 }
 
@@ -280,10 +292,19 @@ func (m *MusicBrainz) Tracks(ctx context.Context, artistID string, tracks []Song
 
 // ListRecordings запрашивает первую страницу записей исполнителя.
 func (m *MusicBrainz) ListRecordings(ctx context.Context, artistID string) ([]Song, error) {
+	songs, _, err := m.RecordingPage(ctx, artistID, 0)
+	return songs, err
+}
+
+// RecordingPage запрашивает страницу записей и возвращает смещение следующей.
+func (m *MusicBrainz) RecordingPage(ctx context.Context, artistID string, offset int) ([]Song, int, error) {
 	var data mbRecordings
 	params := url.Values{"artist": {artistID}, "limit": {"25"}, "fmt": {"json"}}
+	if offset > 0 {
+		params.Set("offset", strconv.Itoa(offset))
+	}
 	if err := m.api.get(ctx, "/recording?"+params.Encode(), &data); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	var songs []Song
@@ -294,7 +315,14 @@ func (m *MusicBrainz) ListRecordings(ctx context.Context, artistID string) ([]So
 
 		songs = append(songs, Song{Title: row.Title, MusicBrainzID: row.ID, Duration: recordingDuration(row.Length)})
 	}
-	return songs, nil
+	return songs, nextMusicBrainzPage(offset, len(data.Recordings), data.Count), nil
+}
+
+func nextMusicBrainzPage(offset, returned, total int) int {
+	if returned == 0 || offset+returned >= total {
+		return 0
+	}
+	return offset + returned
 }
 
 // Recording дополняет запись результатом одного запроса.

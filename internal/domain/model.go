@@ -18,6 +18,10 @@ var (
 
 // Artist хранит исполнителя; Artists содержит имена участников группы.
 type Artist struct {
+	TargetTracksNum  *int       `json:"target_tracks_num"`
+	TargetAlbumsNum  *int       `json:"target_albums_num"`
+	Tracks           int        `json:"tracks"`
+	Albums           int        `json:"albums"`
 	YtSubs           *int64     `json:"yt_subs"`
 	MembersKnown     bool       `json:"members_known"`
 	ID               uuid.UUID  `json:"id"`
@@ -243,6 +247,7 @@ type SubmittedAnswer struct {
 type Candidate struct {
 	AlbumNames []string
 	AlbumIDs   []uuid.UUID
+	AlbumPlays []*int64
 	Artist     Artist
 	Album      Album
 	Track      Track
