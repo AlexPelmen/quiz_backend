@@ -3,7 +3,6 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,7 +26,7 @@ import (
 
 func TestS3AudioFromUpload(t *testing.T) {
 	pool, uow := testutil.Database(t)
-	bucket, bundlePuts := testObjectBucket(t)
+	bucket, clipPuts := testObjectBucket(t)
 	filename := httpAudioFixture(t)
 	if filename == "" {
 		t.Skip("требуется ffmpeg")
@@ -74,6 +73,10 @@ func TestS3AudioFromUpload(t *testing.T) {
 	if err := uow.Packs.Create(ctx, pack); err != nil {
 		t.Fatal(err)
 	}
+	questions := pack.Rounds[0].Questions
+	for _, q := range questions {
+		removeTestObject(t, bucket, "music/clips/"+q.ID.String()+".mp3")
+	}
 
 	url := "/api/v1/quiz-packs/" + pack.ID.String()
 
@@ -91,29 +94,31 @@ func TestS3AudioFromUpload(t *testing.T) {
 
 	assertS3Range(t, router, route, second[:32])
 
-	var bundle string
-	var ranges int
-
-	if err := pool.QueryRow(ctx, "SELECT min(bundle_name),count(DISTINCT bundle_name) FROM quiz_clip_ranges").
-		Scan(&bundle, &ranges); err != nil || ranges != 1 {
-		t.Fatalf("ожидался один объект для всех диапазонов: %q, %d, %v", bundle, ranges, err)
+	if clipPuts != nil && clipPuts.Load() != 2 {
+		t.Fatalf("ожидались отдельные загрузки клипов, получили %d", clipPuts.Load())
 	}
 
+	// Имитируем уже готовый пакет версии 7.7.0 с одним общим MP3.
+	bundle := uuid.NewString() + ".mp3"
 	bundleKey := "music/clips/packs/" + bundle
+	bundleFile := filepath.Join(t.TempDir(), "pack.mp3")
+	if err := os.WriteFile(bundleFile, bytes.Join([][]byte{first, second}, nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := bucket.PutFile(ctx, bundleKey, bundleFile, nil); err != nil {
+		t.Fatal(err)
+	}
 	removeTestObject(t, bucket, bundleKey)
 
-	object, err := bucket.Get(ctx, bundleKey, nil)
-	if err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO quiz_clip_ranges(question_id,bundle_name,byte_offset,byte_size)
+		VALUES($1,$3,0,$4),($2,$3,$4,$5)`, questions[0].ID, questions[1].ID, bundle, len(first), len(second)); err != nil {
 		t.Fatal(err)
 	}
 
-	data, err := io.ReadAll(object.Body)
-	if err := errors.Join(err, object.Body.Close()); err != nil || !bytes.Equal(data, bytes.Join([][]byte{first, second}, nil)) {
-		t.Fatalf("ответы API должны составлять общий MP3: %d байт, %v", len(data), err)
+	if clip := client(t, router)("GET", route, "", 200); !bytes.Equal(clip, second) {
+		t.Fatalf("клип из общего MP3 изменился: %d байт", len(clip))
 	}
-	if bundlePuts != nil && bundlePuts.Load() != 1 {
-		t.Fatalf("число загрузок клипов в S3: %d", bundlePuts.Load())
-	}
+	assertS3Range(t, router, route, second[:32])
 
 	result, err := app.StorageAction(ctx, "delete", []string{key, bundleKey})
 	if err != nil || len(result) != 2 || result[0].Error == "" || result[1].Error == "" {
@@ -160,11 +165,11 @@ func testS3Pack(artist, track, download uuid.UUID) domain.QuizPack {
 func testObjectBucket(t *testing.T) (*objectstorage.Bucket, *atomic.Int32) {
 	t.Helper()
 
-	var bundlePuts *atomic.Int32
+	var clipPuts *atomic.Int32
 
 	if os.Getenv("QUIZ_TEST_S3") != "1" {
-		bundlePuts = new(atomic.Int32)
-		server := httptest.NewTLSServer(testS3Handler(bundlePuts))
+		clipPuts = new(atomic.Int32)
+		server := httptest.NewTLSServer(testS3Handler(clipPuts))
 		t.Cleanup(server.Close)
 		t.Setenv("S3_ENDPOINT", server.URL)
 		t.Setenv("S3_BUCKET", "quiz-test")
@@ -181,10 +186,10 @@ func testObjectBucket(t *testing.T) (*objectstorage.Bucket, *atomic.Int32) {
 		t.Fatal(err)
 	}
 
-	return bucket, bundlePuts
+	return bucket, clipPuts
 }
 
-func testS3Handler(bundlePuts *atomic.Int32) http.HandlerFunc {
+func testS3Handler(clipPuts *atomic.Int32) http.HandlerFunc {
 	var mu sync.Mutex
 
 	files := map[string][]byte{}
@@ -206,7 +211,7 @@ func testS3Handler(bundlePuts *atomic.Int32) http.HandlerFunc {
 				return
 			}
 			if strings.Contains(name, "/music/clips/") {
-				bundlePuts.Add(1)
+				clipPuts.Add(1)
 			}
 			files[name] = data
 		case http.MethodDelete:

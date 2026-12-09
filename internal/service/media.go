@@ -402,6 +402,8 @@ type AudioClip struct {
 	Size   int64
 }
 
+const clipBundlePrefix = "music/clips/packs/"
+
 // Audio возвращает источник готового отрывка по номеру вопроса в пакете.
 func (a *App) Audio(ctx context.Context, packID uuid.UUID, number int, readyOnly bool) (AudioClip, error) {
 	clip, err := a.uow.Packs.AudioClip(ctx, packID, number, readyOnly)
@@ -440,9 +442,17 @@ func (a *App) clipSource(ctx context.Context, clip domain.ClipSource) (AudioClip
 }
 
 func (a *App) prepareClip(ctx context.Context, s domain.Settings, q domain.Question) (string, error) {
-	d, err := a.clipDownload(ctx, q)
+	if q.SoundDownloadID == nil || q.TrackID == nil || q.TrackStartSec == nil || q.TrackFinishSec == nil {
+		return "", domain.ErrNotFound
+	}
+
+	d, err := a.uow.Downloads.Get(ctx, *q.SoundDownloadID)
 	if err != nil {
 		return "", err
+	}
+
+	if d.Status != "finished" {
+		return "", domain.ErrNotFound
 	}
 
 	artist, err := a.uow.Artists.Get(ctx, q.ArtistID)
@@ -456,21 +466,11 @@ func (a *App) prepareClip(ctx context.Context, s domain.Settings, q domain.Quest
 	}
 
 	in := clipInput{Question: q, Download: d, Artist: artist.Name, Title: track.Name}
+	if a.objects != nil {
+		return a.objectClip(ctx, s, in)
+	}
 
 	return a.media.clip(ctx, s, in)
-}
-
-func (a *App) clipDownload(ctx context.Context, q domain.Question) (domain.Download, error) {
-	if q.SoundDownloadID == nil || q.TrackID == nil || q.TrackStartSec == nil || q.TrackFinishSec == nil {
-		return domain.Download{}, domain.ErrNotFound
-	}
-
-	d, err := a.uow.Downloads.Get(ctx, *q.SoundDownloadID)
-	if err == nil && d.Status != "finished" {
-		err = domain.ErrNotFound
-	}
-
-	return d, err
 }
 
 type clipInput struct {
