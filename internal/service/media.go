@@ -395,45 +395,54 @@ func checkImage(path string) (kind string, result error) {
 	return kind, nil
 }
 
-// Audio возвращает путь к готовому отрывку по номеру вопроса в пакете.
-func (a *App) Audio(ctx context.Context, packID uuid.UUID, number int, readyOnly bool) (string, error) {
-	q, err := a.uow.Packs.Question(ctx, packID, number, readyOnly)
-	if err != nil {
-		return "", err
-	}
-
-	if q.Status != "ready" || q.ClipName == "" {
-		return "", domain.ErrNotFound
-	}
-
-	return a.clipPath(ctx, q.ClipName)
+// AudioClip является отдельным файлом или диапазоном в общем MP3.
+type AudioClip struct {
+	Path   string
+	Offset int64
+	Size   int64
 }
 
-func (a *App) clipPath(ctx context.Context, name string) (string, error) {
+// Audio возвращает источник готового отрывка по номеру вопроса в пакете.
+func (a *App) Audio(ctx context.Context, packID uuid.UUID, number int, readyOnly bool) (AudioClip, error) {
+	clip, err := a.uow.Packs.AudioClip(ctx, packID, number, readyOnly)
+	if err != nil {
+		return AudioClip{}, err
+	}
+
+	return a.clipSource(ctx, clip)
+}
+
+func (a *App) clipSource(ctx context.Context, clip domain.ClipSource) (AudioClip, error) {
+	if clip.BundleName != "" {
+		if a.objects == nil {
+			return AudioClip{}, errors.New("общий MP3 хранится в S3, но режим S3 отключён")
+		}
+
+		return AudioClip{
+			Path: a.objects.URI(clipBundlePrefix + clip.BundleName), Offset: clip.ByteOffset, Size: clip.ByteSize,
+		}, nil
+	}
+
+	if clip.ClipName == "" {
+		return AudioClip{}, domain.ErrNotFound
+	}
+
 	if a.objects != nil {
-		return a.objects.URI("music/clips/" + name), nil
+		return AudioClip{Path: a.objects.URI("music/clips/" + clip.ClipName)}, nil
 	}
 
 	s, err := a.Settings(ctx)
 	if err != nil {
-		return "", err
+		return AudioClip{}, err
 	}
 
-	return filepath.Join(s.StorageDir, "music", "clips", name), nil
+	return AudioClip{Path: filepath.Join(s.StorageDir, "music", "clips", clip.ClipName)}, nil
 }
 
 func (a *App) prepareClip(ctx context.Context, s domain.Settings, q domain.Question) (string, error) {
-	if q.SoundDownloadID == nil || q.TrackID == nil || q.TrackStartSec == nil || q.TrackFinishSec == nil {
-		return "", domain.ErrNotFound
-	}
-
-	d, err := a.uow.Downloads.Get(ctx, *q.SoundDownloadID)
+	d, err := a.clipDownload(ctx, q)
 	if err != nil {
 		return "", err
-	}
-
-	if d.Status != "finished" {
-		return "", domain.ErrNotFound
 	}
 
 	artist, err := a.uow.Artists.Get(ctx, q.ArtistID)
@@ -447,11 +456,21 @@ func (a *App) prepareClip(ctx context.Context, s domain.Settings, q domain.Quest
 	}
 
 	in := clipInput{Question: q, Download: d, Artist: artist.Name, Title: track.Name}
-	if a.objects != nil {
-		return a.objectClip(ctx, s, in)
-	}
 
 	return a.media.clip(ctx, s, in)
+}
+
+func (a *App) clipDownload(ctx context.Context, q domain.Question) (domain.Download, error) {
+	if q.SoundDownloadID == nil || q.TrackID == nil || q.TrackStartSec == nil || q.TrackFinishSec == nil {
+		return domain.Download{}, domain.ErrNotFound
+	}
+
+	d, err := a.uow.Downloads.Get(ctx, *q.SoundDownloadID)
+	if err == nil && d.Status != "finished" {
+		err = domain.ErrNotFound
+	}
+
+	return d, err
 }
 
 type clipInput struct {

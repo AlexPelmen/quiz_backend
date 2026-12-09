@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
@@ -113,57 +111,6 @@ func (a *App) removeWork(ctx context.Context, dir string) {
 	if err := os.RemoveAll(dir); err != nil {
 		a.log.WarnContext(ctx, "удаление временных файлов медиа", "directory", dir, "error", err)
 	}
-}
-
-func (a *App) objectClip(ctx context.Context, s domain.Settings, in clipInput) (string, error) {
-	q, d := in.Question, in.Download
-	key := "music/clips/" + q.ID.String() + ".mp3"
-
-	candidates := []string{key}
-	if name := mediaName(in.Artist, in.Title, true); name != "" {
-		candidates = append(candidates, "music/clips/"+name+" - "+q.ID.String()+".mp3")
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(s.TaskTimeoutSeconds)*time.Second)
-	defer cancel()
-
-	for _, candidate := range candidates {
-		_, err := a.objects.Head(ctx, candidate)
-		if err == nil {
-			return a.objects.URI(candidate), nil
-		}
-
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-	}
-
-	source, err := a.objects.Key(d.URI)
-	if err != nil {
-		return "", err
-	}
-
-	work, err := os.MkdirTemp("", "quiz-clip-")
-	if err != nil {
-		return "", err
-	}
-
-	defer a.removeWork(ctx, work)
-
-	input, output := filepath.Join(work, "source.mp3"), filepath.Join(work, "clip.mp3")
-	if err := a.objects.SaveLocal(ctx, source, input, s.MaxDownloadBytes); err != nil {
-		return "", err
-	}
-
-	if err := in.render(ctx, s.FFmpeg, input, output); err != nil {
-		return "", err
-	}
-
-	if err := a.objects.PutFile(ctx, key, output, nil); err != nil && !errors.Is(err, fs.ErrExist) {
-		return "", err
-	}
-
-	return a.objects.URI(key), nil
 }
 
 func (a *App) downloadLocation(uri string) (string, error) {

@@ -3,12 +3,16 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,15 +26,8 @@ import (
 )
 
 func TestS3AudioFromUpload(t *testing.T) {
-	if os.Getenv("QUIZ_TEST_S3") != "1" {
-		t.Skip("для теста с настроенным бакетом требуется QUIZ_TEST_S3=1")
-	}
-
-	bucket, err := objectstorage.FromEnv()
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	pool, uow := testutil.Database(t)
+	bucket, bundlePuts := testObjectBucket(t)
 	filename := httpAudioFixture(t)
 	if filename == "" {
 		t.Skip("требуется ffmpeg")
@@ -41,7 +38,6 @@ func TestS3AudioFromUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pool, uow := testutil.Database(t)
 	ctx := t.Context()
 	settings := domain.DefaultSettings()
 	settings.StorageDir = filepath.Join(t.TempDir(), "unused")
@@ -74,12 +70,10 @@ func TestS3AudioFromUpload(t *testing.T) {
 	removeTestObject(t, bucket, key)
 	assertS3Range(t, router, "/api/v1/downloads/"+download.ID.String()+"/file", audio[:32])
 
-	pack, clipKey := testS3Pack(t, artist, track, download.ID)
+	pack := testS3Pack(artist, track, download.ID)
 	if err := uow.Packs.Create(ctx, pack); err != nil {
 		t.Fatal(err)
 	}
-
-	removeTestObject(t, bucket, clipKey)
 
 	url := "/api/v1/quiz-packs/" + pack.ID.String()
 
@@ -87,18 +81,43 @@ func TestS3AudioFromUpload(t *testing.T) {
 
 	waitForQuizPack(t, client(t, router), url, func(pack domain.QuizPack) bool { return pack.Status == "ready" })
 
-	route := url + "/questions/1/audio"
+	first := client(t, router)("GET", url+"/questions/1/audio", "", 200)
+	route := url + "/questions/2/audio"
+	second := client(t, router)("GET", route, "", 200)
 
-	clip := client(t, router)("GET", route, "", 200)
-	if len(clip) <= 32 {
-		t.Fatalf("пустой MP3 фрагмент: %d байт", len(clip))
+	if len(first) <= 32 || len(second) <= 32 || bytes.Equal(first, second) {
+		t.Fatalf("ожидались два разных MP3: %d и %d байт", len(first), len(second))
 	}
 
-	assertS3Range(t, router, route, clip[:32])
+	assertS3Range(t, router, route, second[:32])
 
-	result, err := app.StorageAction(ctx, "delete", []string{key})
-	if err != nil || len(result) != 1 || result[0].Error == "" {
-		t.Fatalf("используемый трек должен быть защищён: %v, %v", result, err)
+	var bundle string
+	var ranges int
+
+	if err := pool.QueryRow(ctx, "SELECT min(bundle_name),count(DISTINCT bundle_name) FROM quiz_clip_ranges").
+		Scan(&bundle, &ranges); err != nil || ranges != 1 {
+		t.Fatalf("ожидался один объект для всех диапазонов: %q, %d, %v", bundle, ranges, err)
+	}
+
+	bundleKey := "music/clips/packs/" + bundle
+	removeTestObject(t, bucket, bundleKey)
+
+	object, err := bucket.Get(ctx, bundleKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := io.ReadAll(object.Body)
+	if err := errors.Join(err, object.Body.Close()); err != nil || !bytes.Equal(data, bytes.Join([][]byte{first, second}, nil)) {
+		t.Fatalf("ответы API должны составлять общий MP3: %d байт, %v", len(data), err)
+	}
+	if bundlePuts != nil && bundlePuts.Load() != 1 {
+		t.Fatalf("число загрузок клипов в S3: %d", bundlePuts.Load())
+	}
+
+	result, err := app.StorageAction(ctx, "delete", []string{key, bundleKey})
+	if err != nil || len(result) != 2 || result[0].Error == "" || result[1].Error == "" {
+		t.Fatalf("используемые трек и пакет должны быть защищены: %v, %v", result, err)
 	}
 
 	if _, err := os.Stat(settings.StorageDir); !os.IsNotExist(err) {
@@ -121,21 +140,87 @@ func assertS3Range(t *testing.T, router http.Handler, route string, want []byte)
 	}
 }
 
-func testS3Pack(t *testing.T, artist, track, download uuid.UUID) (domain.QuizPack, string) {
-	t.Helper()
-
-	start, finish := 0.0, 2.0
+func testS3Pack(artist, track, download uuid.UUID) domain.QuizPack {
+	start, finish, secondFinish := 0.0, 2.0, 1.0
 	round := domain.QuizRound{ID: uuid.New(), Number: 1, Type: "artist_by_track"}
 	question := domain.Question{
 		ID: uuid.New(), RoundID: round.ID, Number: 1, ArtistID: artist, TrackID: &track,
 		SoundDownloadID: &download, TrackStartSec: &start, TrackFinishSec: &finish,
 		PrimaryText: "Кто исполнитель?", Answer: "Исполнитель", AnswerInfo: map[string]any{},
 	}
-	round.Questions = []domain.Question{question}
+	second := question
+	second.ID, second.Number, second.TrackFinishSec = uuid.New(), 2, &secondFinish
+	round.Questions = []domain.Question{question, second}
 
 	return domain.QuizPack{
 		ID: uuid.New(), Name: "Проверка S3", Tags: []string{}, Rounds: []domain.QuizRound{round},
-	}, "music/clips/" + question.ID.String() + ".mp3"
+	}
+}
+
+func testObjectBucket(t *testing.T) (*objectstorage.Bucket, *atomic.Int32) {
+	t.Helper()
+
+	var bundlePuts *atomic.Int32
+
+	if os.Getenv("QUIZ_TEST_S3") != "1" {
+		bundlePuts = new(atomic.Int32)
+		server := httptest.NewTLSServer(testS3Handler(bundlePuts))
+		t.Cleanup(server.Close)
+		t.Setenv("S3_ENDPOINT", server.URL)
+		t.Setenv("S3_BUCKET", "quiz-test")
+		t.Setenv("AWS_ACCESS_KEY_ID", "test-key")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+
+		transport := http.DefaultTransport
+		http.DefaultTransport = server.Client().Transport
+		t.Cleanup(func() { http.DefaultTransport = transport })
+	}
+
+	bucket, err := objectstorage.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return bucket, bundlePuts
+}
+
+func testS3Handler(bundlePuts *atomic.Int32) http.HandlerFunc {
+	var mu sync.Mutex
+
+	files := map[string][]byte{}
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		name := r.URL.Path
+		switch r.Method {
+		case http.MethodPut:
+			if _, exists := files[name]; exists {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if strings.Contains(name, "/music/clips/") {
+				bundlePuts.Add(1)
+			}
+			files[name] = data
+		case http.MethodDelete:
+			delete(files, name)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			data, exists := files[name]
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
+		}
+	}
 }
 
 func removeTestObject(t *testing.T, bucket *objectstorage.Bucket, key string) {

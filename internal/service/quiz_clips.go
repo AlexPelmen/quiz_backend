@@ -17,6 +17,10 @@ func (a *App) prepareNextQuizClip(ctx context.Context, s domain.Settings) error 
 		return err
 	}
 
+	if a.objects != nil {
+		return a.prepareQuizBundle(ctx, s, task)
+	}
+
 	clipCtx, cancel := context.WithTimeout(ctx, time.Duration(s.TaskTimeoutSeconds)*time.Second)
 	file, err := a.prepareClip(clipCtx, s, task.Question)
 

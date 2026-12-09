@@ -111,24 +111,29 @@ func (u *UnitOfWork) FeedbackReport(ctx context.Context, id uuid.UUID, lock bool
 
 // FeedbackMedia содержит ссылки на сохранённые медиа вопроса и карточки ответа.
 type FeedbackMedia struct {
+	domain.ClipSource
 	ImageDownloadID       *uuid.UUID
 	AnswerImageDownloadID *uuid.UUID
 	CoverRectangles       []domain.CoverRectangle
-	ClipName              string
 }
 
 // FeedbackMedia возвращает медиаданные только снимка указанной жалобы.
 func (u *UnitOfWork) FeedbackMedia(ctx context.Context, id uuid.UUID) (FeedbackMedia, error) {
 	return one[FeedbackMedia](ctx, u.db, `SELECT (snapshot->>'image_download_id')::uuid AS image_download_id,
 	    (snapshot->>'answer_image_download_id')::uuid AS answer_image_download_id,
-	    snapshot->'cover_rectangles' AS cover_rectangles,snapshot->>'clip_name' AS clip_name
+	    snapshot->'cover_rectangles' AS cover_rectangles,snapshot->>'clip_name' AS clip_name,
+	    COALESCE(snapshot->>'bundle_name','') AS bundle_name,
+	    COALESCE((snapshot->>'byte_offset')::bigint,0) AS byte_offset,
+	    COALESCE((snapshot->>'byte_size')::bigint,0) AS byte_size
 	    FROM question_feedback WHERE id=$1 AND type<>'like'`, []any{id})
 }
 
 // AddQuestionReport сохраняет жалобу для существующего вопроса.
 func (u *UnitOfWork) AddQuestionReport(ctx context.Context, question, user uuid.UUID, kind, comment string) error {
 	return execute(ctx, u.db, `INSERT INTO question_feedback(id,question_id,user_id,type,comment,snapshot)
-		SELECT $1,q.question_id,$3,$4,$5,to_jsonb(q) FROM question_feedback_context q
+		SELECT $1,q.question_id,$3,$4,$5,to_jsonb(q) ||
+			CASE WHEN c.question_id IS NULL THEN '{}'::jsonb ELSE to_jsonb(c)-'question_id' END
+		FROM question_feedback_context q LEFT JOIN quiz_clip_ranges c ON c.question_id=q.question_id
 		WHERE q.question_id=$2 AND NOT q.deleted`,
 		[]any{uuid.New(), question, user, kind, comment})
 }

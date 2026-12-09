@@ -162,11 +162,11 @@ func (a *api) feedbackAudio(c *gin.Context) {
 
 	c.Header("Cache-Control", "no-store")
 
-	path, err := a.app.ReportAudio(c.Request.Context(), *id)
+	clip, err := a.app.ReportAudio(c.Request.Context(), *id)
 	if err == nil {
 		c.Header("Content-Type", "audio/mpeg")
 		c.Header("Content-Disposition", "inline")
 	}
 
-	a.serveFile(c, path, err)
+	a.serveClip(c, clip, err)
 }

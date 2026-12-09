@@ -721,13 +721,13 @@ func (a *api) audio(c *gin.Context) {
 		return
 	}
 
-	path, err := a.app.Audio(c.Request.Context(), *id, number, quizPackStatus(c) == "ready")
+	clip, err := a.app.Audio(c.Request.Context(), *id, number, quizPackStatus(c) == "ready")
 	if err == nil {
 		c.Header("Content-Type", "audio/mpeg")
 		c.Header("Content-Disposition", "inline; filename=question-"+strconv.Itoa(number)+".mp3")
 	}
 
-	a.serveFile(c, path, err)
+	a.serveClip(c, clip, err)
 }
 
 func (a *api) serveFile(c *gin.Context, path string, err error) {

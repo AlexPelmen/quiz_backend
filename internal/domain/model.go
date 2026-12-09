@@ -222,6 +222,14 @@ type Question struct {
 	UpdatedAt       time.Time      `json:"updated_at"`
 }
 
+// ClipSource описывает отдельный файл или диапазон клипа в общем MP3.
+type ClipSource struct {
+	ClipName   string
+	BundleName string
+	ByteOffset int64
+	ByteSize   int64
+}
+
 // AnswerOption описывает результат поиска по игровому каталогу.
 type AnswerOption struct {
 	ID     uuid.UUID `json:"id"`

@@ -66,8 +66,17 @@ func (a *App) objectStorageReport(
 		used[key] = used[key] || ref.Used
 	}
 
+	bundles, err := a.uow.UsedClipBundles(ctx)
+	if err != nil {
+		return report, err
+	}
+
+	for _, bundle := range bundles {
+		used[clipBundlePrefix+bundle.BundleName] = true
+	}
+
 	questionIDs := storageQuestionIDs(questions)
-	err := a.objects.List(ctx, func(key string, size int64) {
+	err = a.objects.List(ctx, func(key string, size int64) {
 		report.addFile(key, size, used[key], questionIDs)
 	})
 

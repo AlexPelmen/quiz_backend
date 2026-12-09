@@ -175,7 +175,20 @@ func (b *Bucket) Get(ctx context.Context, key string, headers http.Header) (*s3.
 }
 
 // PutFile создаёт объект из файла, защищая существующий объект от перезаписи.
-func (b *Bucket) PutFile(ctx context.Context, key, filename string, digest []byte) (result error) {
+func (b *Bucket) PutFile(ctx context.Context, key, filename string, digest []byte) error {
+	return b.putFile(ctx, key, filename, digest)
+}
+
+// PutClipBundle загружает общий MP3 с таймаутом из контекста задачи.
+func (b *Bucket) PutClipBundle(ctx context.Context, key, filename string) error {
+	return b.putFile(ctx, key, filename, nil, func(options *s3.Options) {
+		options.HTTPClient = http.DefaultClient
+	})
+}
+
+func (b *Bucket) putFile(
+	ctx context.Context, key, filename string, digest []byte, options ...func(*s3.Options),
+) (result error) {
 	file, err := os.Open(filename)
 	if err != nil {
 		return err
@@ -192,7 +205,7 @@ func (b *Bucket) PutFile(ctx context.Context, key, filename string, digest []byt
 		in.Metadata = map[string]string{"quiz-md5": fmt.Sprintf("%x", digest)}
 	}
 
-	_, err = b.client.PutObject(ctx, in)
+	_, err = b.client.PutObject(ctx, in, options...)
 	if Status(err) == http.StatusPreconditionFailed {
 		return fmt.Errorf("%s: %w", key, fs.ErrExist)
 	}

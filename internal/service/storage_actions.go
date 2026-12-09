@@ -203,6 +203,11 @@ func (a *App) objectStorageAction(ctx context.Context, key, action string, setti
 		return domain.ErrInvalid
 	}
 
+	bundle := strings.HasPrefix(key, clipBundlePrefix)
+	if bundle && action == "attach" {
+		return fmt.Errorf("%w: общий MP3 пакета нельзя назначить треку", domain.ErrInvalid)
+	}
+
 	uri := a.objects.URI(key)
 
 	return a.uow.WithStorageLock(ctx, uri, func(locked *store.UnitOfWork) error {
@@ -212,6 +217,16 @@ func (a *App) objectStorageAction(ctx context.Context, key, action string, setti
 		}
 
 		err = locked.Transaction(ctx, func(tx *store.UnitOfWork) error {
+			if bundle {
+				used, err := tx.ClipBundleInUse(ctx, path.Base(key))
+				if err != nil {
+					return err
+				}
+				if used {
+					return fmt.Errorf("%w: файл уже используется", domain.ErrConflict)
+				}
+			}
+
 			downloads, err := tx.Downloads.LockStorageURI(ctx, uri)
 			if err != nil {
 				return err

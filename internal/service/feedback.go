@@ -205,16 +205,12 @@ func (a *App) ReportImage(ctx context.Context, id uuid.UUID, answer bool) (strin
 	return path, nil, err
 }
 
-// ReportAudio возвращает путь к тому же отрывку, что звучал в вопросе.
-func (a *App) ReportAudio(ctx context.Context, id uuid.UUID) (string, error) {
+// ReportAudio возвращает источник того же отрывка, что звучал в вопросе.
+func (a *App) ReportAudio(ctx context.Context, id uuid.UUID) (AudioClip, error) {
 	media, err := a.uow.FeedbackMedia(ctx, id)
 	if err != nil {
-		return "", err
+		return AudioClip{}, err
 	}
 
-	if media.ClipName == "" {
-		return "", domain.ErrNotFound
-	}
-
-	return a.clipPath(ctx, media.ClipName)
+	return a.clipSource(ctx, media.ClipSource)
 }
