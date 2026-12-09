@@ -190,6 +190,7 @@ func (r ArtistRepository) Claim(ctx context.Context, seconds int, startedAt time
 	id, err := one[struct{ ID uuid.UUID }](ctx, r.db, `UPDATE artists SET status='processing',
         lease_until=now()+make_interval(secs=>$1),updated_at=now()
         WHERE id=(SELECT id FROM artists WHERE NOT excluded_from_quiz AND
+        NOT catalog_blacklisted('artists',id,name,'',yt_music_id,genius_id,music_brainz_id) AND
         (status='created' OR (status='errored' AND updated_at<$2)
         OR (status='processing' AND lease_until<now())) ORDER BY created_at
         FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id`, []any{seconds, startedAt})
@@ -251,8 +252,9 @@ func (r AlbumRepository) List(ctx context.Context, p domain.Page) ([]domain.Albu
     ) AS artist_names FROM catalog_albums
         WHERE ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM artist_to_album link
             WHERE link.album_id=catalog_albums.id AND link.artist_id=$3)) AND ($4='' OR status=$4)
+        AND tags @> COALESCE($5::text[],'{}')
         ORDER BY `+catalogOrder(p, "created_at,id")+` LIMIT $1 OFFSET $2`,
-		[]any{p.Limit, p.Offset, p.ArtistID, p.Status})
+		[]any{p.Limit, p.Offset, p.ArtistID, p.Status, p.Tags})
 }
 
 // Get возвращает альбом по ID.
@@ -427,9 +429,9 @@ func (r TrackRepository) List(ctx context.Context, p domain.Page) ([]domain.Trac
     ) AS artist_names FROM catalog_tracks
         WHERE (artist_id=$3 OR ($3::uuid IS NULL AND `+primaryTrackArtist+`)) AND ($4::uuid IS NULL OR album_id=$4)
         AND ($5='' OR status=$5) AND ($6='' OR audio_status=$6)
-        AND ($7='' OR strpos(lower(name),lower($7))>0)
+        AND ($7='' OR strpos(lower(name),lower($7))>0) AND tags @> COALESCE($8::text[],'{}')
         ORDER BY `+catalogOrder(p, "created_at DESC,id DESC")+` LIMIT $1 OFFSET $2`,
-		[]any{p.Limit, p.Offset, p.ArtistID, p.AlbumID, p.Status, p.AudioStatus, p.Name})
+		[]any{p.Limit, p.Offset, p.ArtistID, p.AlbumID, p.Status, p.AudioStatus, p.Name, p.Tags})
 }
 
 // GetWithStatus возвращает трек и состояние его аудиозаписей.

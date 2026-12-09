@@ -266,6 +266,7 @@ type Page struct {
 	FileType         string
 	Status           string
 	Tag              string
+	Tags             []string
 	Name             string
 	Sort             string
 	Order            string

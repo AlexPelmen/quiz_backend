@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"devkeeper.com/quiz"
 	"devkeeper.com/quiz/internal/auth"
 	"devkeeper.com/quiz/internal/domain"
 	"devkeeper.com/quiz/internal/logbuffer"
@@ -59,6 +60,9 @@ func Router(app *service.App, logger *slog.Logger, buffers ...*logbuffer.Buffer)
 	v1.POST("/tags", h.saveTag)
 	v1.PATCH("/tags/:id", h.saveTag)
 	v1.DELETE("/tags/:id", h.deleteTag)
+	v1.GET("/blacklist/:resource", h.listBlacklist)
+	v1.POST("/blacklist/:resource/:id", h.addBlacklist)
+	v1.DELETE("/blacklist/:resource/:id", h.removeBlacklist)
 
 	for _, resource := range []string{"artists", "albums", "tracks", "downloads", "parsing-runs", "quiz-packs"} {
 		v1.GET("/"+resource, h.read(resource))
@@ -125,12 +129,13 @@ func (a *api) ready(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
 
+	c.Header("Cache-Control", "no-store")
 	if err := a.app.Ready(ctx); err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"status": "ready"})
+	c.JSON(http.StatusOK, gin.H{"status": "ready", "version": quiz.Version()})
 }
 
 func (a *api) respond(c *gin.Context, value any, err error) {
@@ -185,7 +190,8 @@ func requestID(c *gin.Context) (*uuid.UUID, error) {
 func page(c *gin.Context) (domain.Page, error) {
 	p := domain.Page{
 		Limit: 50, Status: c.Query("status"), AudioStatus: c.Query("audio_status"),
-		FileType: c.Query("file_type"), Tag: c.Query("tag"), Name: strings.TrimSpace(c.Query("name")),
+		FileType: c.Query("file_type"), Tag: c.Query("tag"), Tags: c.QueryArray("tag"),
+		Name: strings.TrimSpace(c.Query("name")),
 	}
 
 	if raw, present := c.GetQuery("excluded_from_quiz"); present {

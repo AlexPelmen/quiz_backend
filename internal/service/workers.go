@@ -269,6 +269,12 @@ func (a *App) processRun(ctx context.Context, run *domain.ParseRun, deps parseDe
 		if errors.Is(err, errParsingStopped) {
 			return a.uow.Artists.Release(ctx, artist.ID)
 		}
+		if errors.Is(err, errBlacklistedArtist) {
+			if err := a.uow.Artists.FinishProvider(ctx, artist.ID, ""); err != nil {
+				return err
+			}
+			continue
+		}
 
 		if errors.Is(err, context.DeadlineExceeded) {
 			return errors.Join(err, a.uow.Artists.Release(ctx, artist.ID))
@@ -409,6 +415,26 @@ func optionalID(id int64) *int64 {
 }
 
 func persistCatalog(ctx context.Context, tx *store.UnitOfWork, artist domain.Artist, c source.Catalog) error {
+	if err := tx.LockBlacklist(ctx, false); err != nil {
+		return err
+	}
+
+	if err := checkBlacklistedArtist(ctx, tx, artist); err != nil {
+		return err
+	}
+
+	var err error
+
+	c.Albums, err = filterBlacklistedAlbums(ctx, tx, c.Albums, artist.Name)
+	if err != nil {
+		return err
+	}
+
+	c.Tracks, err = filterBlacklistedTracks(ctx, tx, c.Tracks, artist.Name)
+	if err != nil {
+		return err
+	}
+
 	logo, err := imageTask(ctx, tx, c.LogoURL)
 	if err != nil {
 		return err

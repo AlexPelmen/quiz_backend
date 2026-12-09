@@ -109,6 +109,13 @@ func (p *providerParser) process(ctx context.Context) error {
 		if errors.Is(err, errParsingStopped) {
 			return p.app.uow.Artists.Release(ctx, p.artist.ID)
 		}
+		if errors.Is(err, errBlacklistedArtist) {
+			p.event(ctx, "Исполнитель", err.Error())
+			if err := p.app.uow.Artists.Release(ctx, p.artist.ID); err != nil {
+				return err
+			}
+			continue
+		}
 		if timedOut {
 			err = fmt.Errorf("тайм-аут обработки исполнителя (%d с)", p.settings.TaskTimeoutSeconds)
 			p.event(ctx, "Исполнитель", err.Error())
@@ -145,6 +152,10 @@ func (p *providerParser) process(ctx context.Context) error {
 }
 
 func (p *providerParser) processArtist(ctx context.Context) error {
+	if err := checkBlacklistedArtist(ctx, p.app.uow, p.artist); err != nil {
+		return err
+	}
+
 	p.event(ctx, "Исполнитель", "Начали обработку")
 	if p.run.Provider == "yt_music" && p.artist.YTMusicID == nil {
 		if err := p.lookupYTIdentity(ctx); err != nil || p.merged {
@@ -338,7 +349,19 @@ func (p *providerParser) loadRows(ctx context.Context, db *store.UnitOfWork) err
 			return err
 		}
 
-		for _, row := range rows {
+		eligible, err := filterBlacklisted(ctx, db, rows, func(row domain.AlbumWithArtists) domain.BlacklistEntry {
+			name := p.artist.Name
+			if len(row.ArtistNames) != 0 {
+				name = row.ArtistNames[0]
+			}
+			return domain.BlacklistEntry{Resource: "albums", ID: row.ID, Name: row.Name, ArtistName: name,
+				YTMusicID: row.YTMusicID, GeniusID: row.GeniusID, MusicBrainzID: row.MusicBrainzID}
+		})
+		if err != nil {
+			return err
+		}
+
+		for _, row := range eligible {
 			p.albums = append(p.albums, row.Album)
 		}
 
@@ -354,7 +377,19 @@ func (p *providerParser) loadRows(ctx context.Context, db *store.UnitOfWork) err
 			return err
 		}
 
-		for _, row := range rows {
+		eligible, err := filterBlacklisted(ctx, db, rows, func(row domain.TrackWithArtists) domain.BlacklistEntry {
+			name := p.artist.Name
+			if len(row.ArtistNames) != 0 {
+				name = row.ArtistNames[0]
+			}
+			return domain.BlacklistEntry{Resource: "tracks", ID: row.ID, Name: row.Name, ArtistName: name,
+				YTMusicID: row.YTMusicID, GeniusID: row.GeniusID, MusicBrainzID: row.MusicBrainzID}
+		})
+		if err != nil {
+			return err
+		}
+
+		for _, row := range eligible {
 			p.tracks = append(p.tracks, row.TrackWithStatus)
 		}
 

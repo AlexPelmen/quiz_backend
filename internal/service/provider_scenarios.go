@@ -59,6 +59,16 @@ func (p *providerParser) lookupYTIdentity(ctx context.Context) error {
 	}
 	var saved uuid.UUID
 	err := p.app.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
+		if err := tx.LockBlacklist(ctx, false); err != nil {
+			return err
+		}
+
+		candidate := p.artist
+		candidate.YTMusicID = ytID
+		if err := checkBlacklistedArtist(ctx, tx, candidate); err != nil {
+			return err
+		}
+
 		var resolveErr error
 		saved, resolveErr = tx.Artists.ResolveYTIdentity(ctx, p.artist.ID, *ytID)
 		if resolveErr != nil || saved == p.artist.ID {
@@ -182,6 +192,11 @@ func (p *providerParser) youtubeArtist(ctx context.Context) error {
 	var tracks []source.Song
 	var rankedTracks bool
 	if needTracks {
+		artistTracks, err = filterBlacklistedTracks(ctx, p.app.uow, artistTracks, p.artist.Name)
+		if err != nil {
+			return err
+		}
+
 		tracks, rankedTracks, err = p.selectYouTubeTracks(ctx, artistTracks, data.TopSongsPlaylist)
 		if err != nil {
 			return err
@@ -192,8 +207,18 @@ func (p *providerParser) youtubeArtist(ctx context.Context) error {
 	if needAlbums {
 		albumGoal = albumLimit
 	}
+	albums, err = filterBlacklistedAlbums(ctx, p.app.uow, albums, p.artist.Name)
+	if err != nil {
+		return err
+	}
+
 	albums, moreComplete, err := readYTReleasePages(tracks, albums, cursor, albumGoal, func(page int, cursor string) (source.Catalog, bool, error) {
-		return p.yt(ctx, fmt.Sprintf("Популярные альбомы · страница %d", page), "albums_next", cursor, p.artist.ID)
+		more, found, err := p.yt(ctx, fmt.Sprintf("Популярные альбомы · страница %d", page), "albums_next", cursor, p.artist.ID)
+		if err != nil || !found {
+			return more, found, err
+		}
+		more.Albums, err = filterBlacklistedAlbums(ctx, p.app.uow, more.Albums, p.artist.Name)
+		return more, found, err
 	})
 	if err != nil {
 		return err
@@ -286,6 +311,11 @@ func (p *providerParser) youtubePlaylist(ctx context.Context, playlistID string)
 		candidates := slices.DeleteFunc(result.Tracks, func(song source.Song) bool {
 			return analyzeCatalogTitle(song.Title).excluded
 		})
+		candidates, err = filterBlacklistedTracks(ctx, p.app.uow, candidates, p.artist.Name)
+		if err != nil {
+			return nil, false, err
+		}
+
 		if result.PlaylistRows < window || window == math.MaxInt32 {
 			return candidates, true, nil
 		}

@@ -114,6 +114,15 @@ func (p *providerParser) linkCredits(ctx context.Context, tx *store.UnitOfWork, 
 		}) {
 			continue
 		}
+
+		blocked, err := tx.IsBlacklisted(ctx, domain.BlacklistEntry{Resource: "artists", Name: name, YTMusicID: ytID})
+		if err != nil {
+			return err
+		}
+		if blocked {
+			continue
+		}
+
 		artist, err := tx.Artists.FindOrCreateCredit(ctx, name, ytID)
 		if errors.Is(err, domain.ErrConflict) {
 			p.event(ctx, "Соавтор · "+name, err.Error())

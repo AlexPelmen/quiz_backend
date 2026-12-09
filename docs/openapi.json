@@ -499,6 +499,7 @@
         "summary": "Список albums",
         "description": "Поле artist_names содержит имена всех связанных исполнителей, начиная с основного, включая при фильтрации по исполнителю.",
         "parameters": [
+          { "$ref": "#/components/parameters/CatalogTag" },
           {
             "name": "limit",
             "in": "query",
@@ -945,6 +946,7 @@
         "summary": "Список треков от новых к старым",
         "description": "Совместный трек появляется один раз в общем списке и доступен при фильтрации по любому связанному исполнителю. В отфильтрованном списке artist_id соответствует фильтру. Поле artist_names содержит имена всех связанных исполнителей, начиная с основного.",
         "parameters": [
+          { "$ref": "#/components/parameters/CatalogTag" },
           {
             "name": "name",
             "in": "query",
@@ -3128,7 +3130,7 @@
     },
     "/ready": {
       "get": {
-        "summary": "PostgreSQL доступен",
+        "summary": "PostgreSQL доступен и API сообщает версию сборки",
         "responses": {
           "200": {
             "description": "Готов",
@@ -3139,7 +3141,8 @@
                   "properties": {
                     "status": {
                       "type": "string"
-                    }
+                    },
+                    "version": { "type": "string", "example": "7.6.0" }
                   },
                   "additionalProperties": false
                 }
@@ -3517,6 +3520,54 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/v1/blacklist/{resource}": {
+      "parameters": [{ "$ref": "#/components/parameters/BlacklistResource" }],
+      "get": {
+        "summary": "Получить чёрный список выбранного типа",
+        "description": "Требуется право blacklist.",
+        "responses": {
+          "200": {
+            "description": "Записи чёрного списка",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/BlacklistEntry" } }
+              }
+            }
+          },
+          "400": { "description": "Неизвестный тип каталога" },
+          "403": { "description": "Нет права blacklist" }
+        }
+      }
+    },
+    "/api/v1/blacklist/{resource}/{id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/BlacklistResource" },
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+      ],
+      "post": {
+        "summary": "Добавить запись каталога в чёрный список",
+        "description": "Требуются права blacklist и выбранного раздела каталога. Трек удаляется из каталога в той же транзакции.",
+        "responses": {
+          "201": {
+            "description": "Сохранённая запись чёрного списка",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BlacklistEntry" } } }
+          },
+          "400": { "description": "Некорректный тип или ID" },
+          "403": { "description": "Недостаточно прав" },
+          "404": { "description": "Запись каталога не найдена" }
+        }
+      },
+      "delete": {
+        "summary": "Убрать запись из чёрного списка",
+        "description": "Требуется право blacklist. Парсер снова сможет импортировать запись.",
+        "responses": {
+          "204": { "description": "Запрет снят" },
+          "400": { "description": "Некорректный тип или ID" },
+          "403": { "description": "Нет права blacklist" },
+          "404": { "description": "Запись списка не найдена" }
         }
       }
     },
@@ -4764,6 +4815,7 @@
       "get": {
         "summary": "Количество записей с учётом фильтров списка",
         "parameters": [
+          { "$ref": "#/components/parameters/CatalogTag" },
           {
             "name": "artist_id",
             "in": "query",
@@ -4802,6 +4854,7 @@
       "get": {
         "summary": "Количество записей с учётом фильтров списка",
         "parameters": [
+          { "$ref": "#/components/parameters/CatalogTag" },
           {
             "name": "name",
             "in": "query",
@@ -5606,7 +5659,31 @@
     }
   },
   "components": {
+    "parameters": {
+      "CatalogTag": {
+        "name": "tag", "in": "query", "style": "form", "explode": true,
+        "description": "Имена тегов. Объект должен иметь все указанные теги.",
+        "schema": { "type": "array", "items": { "type": "string" } }
+      },
+      "BlacklistResource": {
+        "name": "resource", "in": "path", "required": true,
+        "schema": { "type": "string", "enum": ["artists", "albums", "tracks"] }
+      }
+    },
     "schemas": {
+      "BlacklistEntry": {
+        "type": "object",
+        "required": ["resource", "id", "name"],
+        "properties": {
+          "resource": { "type": "string", "enum": ["artists", "albums", "tracks"] },
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "artist_name": { "type": "string" },
+          "yt_music_id": { "type": "string" },
+          "genius_id": { "type": "integer", "format": "int64" },
+          "musicbrainz_id": { "type": "string" }
+        }
+      },
       "FeedbackReport": {
         "type": "object",
         "properties": {

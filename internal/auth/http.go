@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"devkeeper.com/quiz/internal/domain"
 )
 
 const cookieName = "quiz_session"
@@ -195,7 +197,7 @@ func requiredSection(method, path string) string {
 	}
 
 	switch parts[0] {
-	case "artists", "albums", "tracks", "downloads", "storage", "tags", "settings", "system-logs", "analysis":
+	case "artists", "albums", "tracks", "downloads", "storage", "tags", "settings", "system-logs", "analysis", "blacklist":
 		return parts[0]
 	case "quiz-packs", "quiz-templates":
 		return "packs"
@@ -218,6 +220,11 @@ func requiredSection(method, path string) string {
 
 func allowedSection(u User, section string, r *http.Request) bool {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/")
+	if section == "blacklist" && r.Method == "POST" {
+		parts := strings.Split(path, "/")
+		return len(parts) == 3 && domain.BlacklistResource(parts[1]) && u.Can(section) && u.Can(parts[1])
+	}
+
 	if section == "question-feedback" && r.Method == "POST" {
 		parts := strings.Split(path, "/")
 		if len(parts) == 4 && parts[2] == "actions" {

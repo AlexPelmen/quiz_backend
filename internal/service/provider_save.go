@@ -14,6 +14,10 @@ import (
 func (p *providerParser) save(ctx context.Context, c source.Catalog, mb source.Enrichment, lists ...string) error {
 	previousRun := p.run
 	err := p.app.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
+		if err := tx.LockBlacklist(ctx, false); err != nil {
+			return err
+		}
+
 		if err := p.saveArtist(ctx, tx, c, mb); err != nil {
 			return err
 		}
@@ -22,12 +26,22 @@ func (p *providerParser) save(ctx context.Context, c source.Catalog, mb source.E
 				return err
 			}
 		}
-		for _, album := range c.Albums {
+		albumsToSave, err := filterBlacklistedAlbums(ctx, tx, c.Albums, p.artist.Name)
+		if err != nil {
+			return err
+		}
+
+		tracksToSave, err := filterBlacklistedTracks(ctx, tx, c.Tracks, p.artist.Name)
+		if err != nil {
+			return err
+		}
+
+		for _, album := range albumsToSave {
 			if err := p.saveAlbum(ctx, tx, album); err != nil {
 				return err
 			}
 		}
-		for _, track := range c.Tracks {
+		for _, track := range tracksToSave {
 			if err := p.saveTrack(ctx, tx, track); err != nil {
 				return err
 			}
@@ -51,10 +65,10 @@ func (p *providerParser) save(ctx context.Context, c source.Catalog, mb source.E
 				}
 			}
 		}
-		if p.rankedTracks && len(c.Tracks) > 0 {
+		if p.rankedTracks && len(tracksToSave) > 0 {
 			target, _ := p.targets()
 			var ids []uuid.UUID
-			for _, song := range c.Tracks {
+			for _, song := range tracksToSave {
 				index := slices.IndexFunc(p.tracks, func(t domain.TrackWithStatus) bool {
 					return t.YTMusicID != nil && song.YTMusicID != nil && *t.YTMusicID == *song.YTMusicID
 				})
@@ -99,6 +113,15 @@ func (p *providerParser) saveArtist(ctx context.Context, tx *store.UnitOfWork, c
 		MembersKnown: mb.MembersKnown, YtSubs: c.YtSubs, YtPlays: c.YtPlays, YTMusicID: c.YTMusicID,
 		GeniusID: optionalID(c.ArtistID), MusicBrainzID: mb.ID,
 	}
+	candidate := old
+	candidate.Name = firstKnown(firstKnown(c.Name, mb.FullName), old.Name)
+	candidate.YTMusicID = firstKnown(data.YTMusicID, old.YTMusicID)
+	candidate.GeniusID = firstKnown(data.GeniusID, old.GeniusID)
+	candidate.MusicBrainzID = firstKnown(data.MusicBrainzID, old.MusicBrainzID)
+	if err := checkBlacklistedArtist(ctx, tx, candidate); err != nil {
+		return err
+	}
+
 	if p.run.Provider == "yt_music" && old.Name == old.YTMusicURL && old.YTMusicURL != "" {
 		data.Name = c.Name
 	}

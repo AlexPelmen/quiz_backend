@@ -55,6 +55,7 @@ func TestProtectedRouterModerator(t *testing.T) {
 		{"POST", "/api/v1/quiz-packs/" + pending + "/retry-clips", 403},
 		{"GET", "/api/v1/settings", 403},
 		{"GET", "/api/v1/analysis/settings", 403},
+		{"GET", "/api/v1/blacklist/tracks", 403},
 		{"POST", "/api/v1/analysis/runs", 403},
 		{"GET", "/api/v1/users", 403},
 		{"POST", "/api/v1/artists", 403},

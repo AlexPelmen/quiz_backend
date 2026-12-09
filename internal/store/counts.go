@@ -15,13 +15,15 @@ func (u *UnitOfWork) ListCount(ctx context.Context, resource string, p domain.Pa
 			AND ($3='' OR strpos(lower(name),lower($3))>0) AND ($4::boolean IS NULL OR excluded_from_quiz=$4)`
 		args = []any{p.Status, p.Tag, p.Name, p.ExcludedFromQuiz}
 	case "albums":
-		q = `SELECT count(*) FROM catalog_albums WHERE ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM artist_to_album link WHERE link.album_id=catalog_albums.id AND link.artist_id=$1)) AND ($2='' OR status=$2)`
-		args = []any{p.ArtistID, p.Status}
+		q = `SELECT count(*) FROM catalog_albums WHERE ($1::uuid IS NULL OR EXISTS (
+			SELECT 1 FROM artist_to_album link WHERE link.album_id=catalog_albums.id AND link.artist_id=$1))
+			AND ($2='' OR status=$2) AND tags @> COALESCE($3::text[],'{}')`
+		args = []any{p.ArtistID, p.Status, p.Tags}
 	case "tracks":
 		q = `SELECT count(*) FROM catalog_tracks WHERE (artist_id=$1 OR ($1::uuid IS NULL AND ` + primaryTrackArtist + `))
 			AND ($2::uuid IS NULL OR album_id=$2) AND ($3='' OR status=$3) AND ($4='' OR audio_status=$4)
-			AND ($5='' OR strpos(lower(name),lower($5))>0)`
-		args = []any{p.ArtistID, p.AlbumID, p.Status, p.AudioStatus, p.Name}
+			AND ($5='' OR strpos(lower(name),lower($5))>0) AND tags @> COALESCE($6::text[],'{}')`
+		args = []any{p.ArtistID, p.AlbumID, p.Status, p.AudioStatus, p.Name, p.Tags}
 	case "downloads":
 		q = `SELECT count(*) FROM downloads d WHERE ($1='' OR d.status=$1) AND ($2='' OR ($2='mp3' AND d.file_type='mp3') OR ($2='image' AND d.file_type<>'mp3')) AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM track_to_download td WHERE td.download_id=d.id AND td.track_id=$3))`
 		args = []any{p.Status, p.FileType, p.TrackID}

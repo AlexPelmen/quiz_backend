@@ -20,13 +20,14 @@ func (r ArtistRepository) ClaimProvider(ctx context.Context, seconds int, starte
             FROM jsonb_to_recordset($4::jsonb) AS t(subscribers bigint,tracks integer,albums integer)
             WHERE t.subscribers<=COALESCE(a.yt_subs,0) ORDER BY t.subscribers DESC LIMIT 1
         ) target
-        WHERE (NOT a.excluded_from_quiz AND ((a.status='processing' AND a.lease_until<now()) OR (a.updated_at <= $2 AND (
+        WHERE ((NOT a.excluded_from_quiz AND ((a.status='processing' AND a.lease_until<now()) OR (a.updated_at <= $2 AND (
             a.status IN ('created','error','errored') OR
             (a.status IN ('partial','parsed') AND (($3='yt_music' AND a.yt_music_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM artist_provider_lists WHERE artist_id=a.id AND provider='yt_music' AND kind='tracks_ranked_20'
             )) OR cardinality(array_remove(array_remove(c.missing_fields,'tracks'),'albums'))>0 OR EXISTS (
                 SELECT 1 FROM catalog_albums al JOIN artist_to_album link ON link.album_id=al.id
                 WHERE link.artist_id=a.id AND cardinality(al.missing_fields)>0
+                AND NOT catalog_blacklisted('albums',al.id,al.name,a.name,al.yt_music_id,al.genius_id,al.music_brainz_id)
             ) OR EXISTS (
                 SELECT 1 FROM catalog_tracks t WHERE t.artist_id=a.id AND cardinality(t.missing_fields)>0
             ) OR EXISTS (
@@ -37,7 +38,8 @@ func (r ArtistRepository) ClaimProvider(ctx context.Context, seconds int, starte
         )))) OR (a.excluded_from_quiz AND $3='yt_music' AND (
             (a.status='processing' AND a.lease_until<now()) OR
             (a.yt_music_id IS NULL AND a.updated_at <= $2 AND a.status IN ('created','error','errored'))
-        ))
+        )))
+        AND NOT catalog_blacklisted('artists',a.id,a.name,'',a.yt_music_id,a.genius_id,a.music_brainz_id)
         ORDER BY CASE WHEN a.status='created' THEN 1 ELSE 0 END,a.created_at,a.id
         FOR UPDATE OF a SKIP LOCKED LIMIT 1) RETURNING id`, []any{seconds, startedAt, provider, defaults})
 	if err != nil {
