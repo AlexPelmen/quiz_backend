@@ -10,6 +10,24 @@ import (
 // AnalysisProvider обозначает анализ каталога в общей очереди фоновых запусков.
 const AnalysisProvider = "catalog_analysis"
 
+// PopularityPoint содержит исходное место объекта и метрику YouTube Music.
+type PopularityPoint struct {
+	Rank       int64  `json:"rank"`
+	Name       string `json:"name"`
+	ArtistName string `json:"artist_name,omitempty"`
+	YtPlays    int64  `json:"yt_plays"`
+}
+
+// PopularitySample описывает выборку из рейтинга и параметры его шкал.
+type PopularitySample struct {
+	Total     int64             `json:"total"`
+	Unrated   int64             `json:"unrated"`
+	MaxPlays  int64             `json:"max_plays"`
+	Offset    int64             `json:"offset"`
+	MaxOffset int64             `json:"max_offset"`
+	Points    []PopularityPoint `json:"points"`
+}
+
 // CatalogTarget задаёт объём подборки начиная с указанного числа подписчиков.
 type CatalogTarget struct {
 	Subscribers int64 `json:"subscribers"`

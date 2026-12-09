@@ -21,7 +21,8 @@ func TestParsingPermissionsAndSystemLogs(t *testing.T) {
 func TestAnalysisSectionPermissions(t *testing.T) {
 	analyst := User{Permissions: []string{"analysis"}}
 	parser := User{Permissions: []string{"parsing"}}
-	for _, path := range []string{"analysis/settings", "analysis/runs"} {
+
+	for _, path := range []string{"analysis/settings", "analysis/runs", "analysis/popularity"} {
 		req := httptest.NewRequest("GET", "/api/v1/"+path, nil)
 		section := requiredSection(req.Method, path)
 		if section != "analysis" || !allowedSection(analyst, section, req) || allowedSection(parser, section, req) {

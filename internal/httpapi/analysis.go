@@ -8,6 +8,22 @@ import (
 	"devkeeper.com/quiz/internal/domain"
 )
 
+func (a *api) analysisPopularity(c *gin.Context) {
+	var filter struct {
+		Kind   string   `form:"kind" binding:"required,oneof=artist track album"`
+		Tags   []string `form:"tag" binding:"dive,required"`
+		Offset int64    `form:"offset" binding:"min=0"`
+	}
+
+	if err := c.ShouldBindQuery(&filter); err != nil {
+		a.respond(c, nil, fmt.Errorf("%w: укажите тип материала, непустые теги и целое смещение от нуля", domain.ErrInvalid))
+		return
+	}
+
+	value, err := a.app.AnalysisPopularity(c.Request.Context(), filter.Kind, filter.Tags, filter.Offset)
+	a.respond(c, value, err)
+}
+
 func (a *api) analysisSettings(c *gin.Context) {
 	value, err := a.app.AnalysisSettings(c.Request.Context())
 	a.respond(c, value, err)

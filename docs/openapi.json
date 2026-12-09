@@ -1591,6 +1591,32 @@
         }
       }
     },
+    "/api/v1/analysis/popularity": {
+      "get": {
+        "summary": "Выборка из рейтинга популярности каталога",
+        "description": "Требуется право analysis. Рейтинг строится по yt_plays от большего к меньшему. Позиции для выборки равномерно распределены, а позиции за концом списка при смещении продолжаются с начала.",
+        "parameters": [
+          { "name": "kind", "in": "query", "required": true, "schema": { "type": "string", "enum": ["artist", "track", "album"] } },
+          {
+            "name": "tag", "in": "query", "style": "form", "explode": true,
+            "description": "Имена тегов. Объект должен иметь все указанные теги. Пустой фильтр охватывает весь каталог.",
+            "schema": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          },
+          {
+            "name": "offset", "in": "query", "description": "Сдвиг в позициях. Значение выше max_offset ограничивается этим максимумом.",
+            "schema": { "type": "integer", "format": "int64", "minimum": 0, "default": 0 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "До 100 точек в порядке возрастания позиции",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PopularitySample" } } }
+          },
+          "400": { "description": "Некорректный тип материала, тег или смещение" },
+          "403": { "description": "Нет права analysis" }
+        }
+      }
+    },
     "/api/v1/analysis/settings": {
       "get": {
         "summary": "Таблицы целей каталога",
@@ -5702,6 +5728,31 @@
           }
         },
         "additionalProperties": false
+      },
+      "PopularitySample": {
+        "type": "object",
+        "required": ["total", "unrated", "max_plays", "offset", "max_offset", "points"],
+        "properties": {
+          "total": { "type": "integer", "format": "int64", "minimum": 0, "description": "Число объектов с известным yt_plays" },
+          "unrated": { "type": "integer", "format": "int64", "minimum": 0, "description": "Число объектов без yt_plays" },
+          "max_plays": { "type": "integer", "format": "int64", "minimum": 0, "description": "Максимальное значение во всём рейтинге, 0 для пустого рейтинга" },
+          "offset": { "type": "integer", "format": "int64", "minimum": 0 },
+          "max_offset": { "type": "integer", "format": "int64", "minimum": 0 },
+          "points": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "required": ["rank", "name", "yt_plays"],
+              "properties": {
+                "rank": { "type": "integer", "format": "int64", "minimum": 1 },
+                "name": { "type": "string" },
+                "artist_name": { "type": "string", "description": "Основной исполнитель трека или альбома" },
+                "yt_plays": { "type": "integer", "format": "int64", "minimum": 0 }
+              }
+            }
+          }
+        }
       },
       "CatalogTarget": {
         "type": "object",

@@ -9,6 +9,13 @@ import (
 	"devkeeper.com/quiz/internal/domain"
 )
 
+// AnalysisPopularity возвращает до ста точек отсортированного рейтинга каталога.
+func (a *App) AnalysisPopularity(
+	ctx context.Context, kind string, tags []string, offset int64,
+) (domain.PopularitySample, error) {
+	return a.uow.AnalysisPopularity(ctx, kind, tags, offset)
+}
+
 // AnalysisSettings возвращает таблицы анализа каталога.
 func (a *App) AnalysisSettings(ctx context.Context) (domain.AnalysisSettings, error) {
 	return a.uow.AnalysisSettings(ctx)
