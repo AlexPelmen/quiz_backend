@@ -10,10 +10,12 @@ import (
 )
 
 // AnalysisPopularity возвращает до ста точек отсортированного рейтинга каталога.
-func (a *App) AnalysisPopularity(
-	ctx context.Context, kind string, tags []string, offset int64,
-) (domain.PopularitySample, error) {
-	return a.uow.AnalysisPopularity(ctx, kind, tags, offset)
+func (a *App) AnalysisPopularity(ctx context.Context, filter domain.PopularityFilter) (domain.PopularitySample, error) {
+	if filter.Metric == "yt_subs" && filter.Kind != "artist" {
+		return domain.PopularitySample{}, fmt.Errorf("%w: подписчики доступны только для исполнителей", domain.ErrInvalid)
+	}
+
+	return a.uow.AnalysisPopularity(ctx, filter)
 }
 
 // AnalysisSettings возвращает таблицы анализа каталога.

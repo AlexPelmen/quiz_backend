@@ -426,7 +426,7 @@ func (a *App) SaveAlbum(ctx context.Context, id *uuid.UUID, f CatalogForm) (doma
 	var result domain.Album
 
 	err := a.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
-		r := domain.Album{ID: uuid.New(), Tags: []string{}}
+		r := domain.Album{ID: uuid.New()}
 
 		if id != nil {
 			var err error
@@ -487,7 +487,7 @@ func (a *App) SaveTrack(ctx context.Context, id *uuid.UUID, f CatalogForm) (doma
 	var result domain.Track
 
 	err := a.uow.Transaction(ctx, func(tx *store.UnitOfWork) error {
-		r := domain.Track{ID: uuid.New(), Tags: []string{}}
+		r := domain.Track{ID: uuid.New()}
 
 		if id != nil {
 			var err error

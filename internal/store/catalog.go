@@ -273,7 +273,8 @@ func (r AlbumRepository) Create(ctx context.Context, a domain.Album) (domain.Alb
         INSERT INTO albums(id,name,genius_id,release_date,track_list,track_list_complete,cover_download_id,
             tags,manual_release_date,manual_fields,yt_plays,source_yt_plays,yt_music_id,
             music_brainz_id,excluded_from_quiz)
-        VALUES($1,$2,$4,$5,$6,$7,$8,COALESCE($9::text[],'{}'),$10,COALESCE($11::text[],'{}'),$12,$13,$14,$15,$16)
+        VALUES($1,$2,$4,$5,$6,$7,$8,COALESCE($9::text[],(SELECT tags FROM artists WHERE id=$3),'{}'),
+            $10,COALESCE($11::text[],'{}'),$12,$13,$14,$15,$16)
         RETURNING id
     ) INSERT INTO artist_to_album(album_id,artist_id) SELECT id,$3 FROM saved`,
 		[]any{
@@ -451,7 +452,8 @@ func (r TrackRepository) Create(ctx context.Context, t domain.Track) (domain.Tra
 	err := execute(ctx, r.db, `WITH saved AS (
         INSERT INTO tracks(id,name,album_id,tags,genius_id,yt_music_id,music_brainz_id,yt_plays,
             duration_seconds,manual_fields,excluded_from_quiz,live,album_name,release_year)
-        SELECT $1,$2,$4,COALESCE($5::text[],'{}'),$6,$7,$8,$9,$10,COALESCE($11::text[],'{}'),$12,$13,$14,$15
+        SELECT $1,$2,$4,COALESCE($5::text[],(SELECT tags FROM artists WHERE id=$3),'{}'),
+            $6,$7,$8,$9,$10,COALESCE($11::text[],'{}'),$12,$13,$14,$15
         WHERE $4::uuid IS NULL OR EXISTS(SELECT 1 FROM artist_to_album WHERE album_id=$4 AND artist_id=$3)
         RETURNING id
     ) INSERT INTO artist_to_track(track_id,artist_id) SELECT id,$3 FROM saved`, []any{

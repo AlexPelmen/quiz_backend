@@ -43,7 +43,8 @@ func TestCatalogMetricsMigration(t *testing.T) {
 
 	tracks, err := uow.Tracks.List(ctx, domain.Page{Limit: 10, ArtistID: &artistID})
 	if err != nil || len(tracks) != 1 || tracks[0].AlbumID == nil || *tracks[0].AlbumID != albums[0].ID ||
-		tracks[0].Asked != 0 || tracks[0].AudioStatus != "finished" {
+		tracks[0].Asked != 0 || tracks[0].AudioStatus != "finished" ||
+		len(tracks[0].Tags) != 1 || tracks[0].Tags[0] != "rock" {
 		t.Fatalf("треки: %+v %v", tracks, err)
 	}
 
@@ -167,8 +168,8 @@ func seedLegacyCatalog(t *testing.T, pool *pgxpool.Pool) {
     INSERT INTO downloads(id,source_type,status,file_type,uri) VALUES
         ('00000000-0000-0000-0000-000000000001','mp3','finished','mp3','/test/track.mp3'),
         ('00000000-0000-0000-0000-000000000002','youtube','processing','mp3','');
-    INSERT INTO artists(id,name,status,points,guess_num) VALUES
-        ('00000000-0000-0000-0000-000000000003','Artist','parsed',0,7);
+    INSERT INTO artists(id,name,status,points,guess_num,tags) VALUES
+        ('00000000-0000-0000-0000-000000000003','Artist','parsed',0,7,ARRAY['rock']);
     INSERT INTO albums(id,artist_id,name,points,guess_num) VALUES
         ('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000003','Album (Edition)',70.5,11);
     INSERT INTO tracks(id,artist_id,album_id,name,points,guess_num) VALUES

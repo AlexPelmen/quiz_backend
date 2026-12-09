@@ -648,6 +648,7 @@
                   },
                   "tags": {
                     "type": "array",
+                    "description": "Если поле отсутствует, копируются теги исполнителя. Пустой массив оставляет альбом без тегов.",
                     "items": {
                       "type": "string"
                     }
@@ -1128,6 +1129,7 @@
                   },
                   "tags": {
                     "type": "array",
+                    "description": "Если поле отсутствует, копируются теги исполнителя. Пустой массив оставляет трек без тегов.",
                     "items": {
                       "type": "string"
                     }
@@ -1602,9 +1604,13 @@
     "/api/v1/analysis/popularity": {
       "get": {
         "summary": "Выборка из рейтинга популярности каталога",
-        "description": "Требуется право analysis. Рейтинг строится по yt_plays от большего к меньшему. Позиции для выборки равномерно распределены, а позиции за концом списка при смещении продолжаются с начала.",
+        "description": "Требуется право analysis. Рейтинг строится по выбранной метрике от большего к меньшему. Позиции для выборки равномерно распределены, а позиции за концом списка при смещении продолжаются с начала.",
         "parameters": [
           { "name": "kind", "in": "query", "required": true, "schema": { "type": "string", "enum": ["artist", "track", "album"] } },
+          {
+            "name": "metric", "in": "query", "description": "yt_subs доступна для kind=artist.",
+            "schema": { "type": "string", "enum": ["yt_plays", "yt_subs"], "default": "yt_plays" }
+          },
           {
             "name": "tag", "in": "query", "style": "form", "explode": true,
             "description": "Имена тегов. Объект должен иметь все указанные теги. Пустой фильтр охватывает весь каталог.",
@@ -1612,7 +1618,7 @@
           },
           {
             "name": "offset", "in": "query", "description": "Сдвиг в позициях. Значение выше max_offset ограничивается этим максимумом.",
-            "schema": { "type": "integer", "format": "int64", "minimum": 0, "default": 0 }
+            "schema": { "type": "integer", "format": "int64", "minimum": 0, "default": 1 }
           }
         ],
         "responses": {
@@ -1620,7 +1626,7 @@
             "description": "До 100 точек в порядке возрастания позиции",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PopularitySample" } } }
           },
-          "400": { "description": "Некорректный тип материала, тег или смещение" },
+          "400": { "description": "Некорректный тип материала, метрика, тег или смещение" },
           "403": { "description": "Нет права analysis" }
         }
       }
@@ -5747,11 +5753,12 @@
       },
       "PopularitySample": {
         "type": "object",
-        "required": ["total", "unrated", "max_plays", "offset", "max_offset", "points"],
+        "required": ["total", "unrated", "offset", "max_offset", "points"],
         "properties": {
-          "total": { "type": "integer", "format": "int64", "minimum": 0, "description": "Число объектов с известным yt_plays" },
-          "unrated": { "type": "integer", "format": "int64", "minimum": 0, "description": "Число объектов без yt_plays" },
-          "max_plays": { "type": "integer", "format": "int64", "minimum": 0, "description": "Максимальное значение во всём рейтинге, 0 для пустого рейтинга" },
+          "total": { "type": "integer", "format": "int64", "minimum": 0, "description": "Число объектов со значением выбранной метрики" },
+          "unrated": { "type": "integer", "format": "int64", "minimum": 0, "description": "Число объектов без значения выбранной метрики" },
+          "max_plays": { "type": "integer", "format": "int64", "minimum": 0, "description": "Максимум для метрики yt_plays, 0 для пустого рейтинга" },
+          "max_subs": { "type": "integer", "format": "int64", "minimum": 0, "description": "Максимум для метрики yt_subs, 0 для пустого рейтинга" },
           "offset": { "type": "integer", "format": "int64", "minimum": 0 },
           "max_offset": { "type": "integer", "format": "int64", "minimum": 0 },
           "points": {
@@ -5759,12 +5766,13 @@
             "maxItems": 100,
             "items": {
               "type": "object",
-              "required": ["rank", "name", "yt_plays"],
+              "required": ["rank", "name"],
               "properties": {
                 "rank": { "type": "integer", "format": "int64", "minimum": 1 },
                 "name": { "type": "string" },
                 "artist_name": { "type": "string", "description": "Основной исполнитель трека или альбома" },
-                "yt_plays": { "type": "integer", "format": "int64", "minimum": 0 }
+                "yt_plays": { "type": "integer", "format": "int64", "minimum": 0, "description": "Значение при выборе метрики yt_plays" },
+                "yt_subs": { "type": "integer", "format": "int64", "minimum": 0, "description": "Значение при выборе метрики yt_subs" }
               }
             }
           }

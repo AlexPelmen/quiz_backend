@@ -11,16 +11,17 @@ import (
 func (a *api) analysisPopularity(c *gin.Context) {
 	var filter struct {
 		Kind   string   `form:"kind" binding:"required,oneof=artist track album"`
+		Metric string   `form:"metric,default=yt_plays" binding:"oneof=yt_plays yt_subs"`
 		Tags   []string `form:"tag" binding:"dive,required"`
-		Offset int64    `form:"offset" binding:"min=0"`
+		Offset int64    `form:"offset,default=1" binding:"min=0"`
 	}
 
 	if err := c.ShouldBindQuery(&filter); err != nil {
-		a.respond(c, nil, fmt.Errorf("%w: укажите тип материала, непустые теги и целое смещение от нуля", domain.ErrInvalid))
+		a.respond(c, nil, fmt.Errorf("%w: проверьте тип материала, метрику, теги и смещение", domain.ErrInvalid))
 		return
 	}
 
-	value, err := a.app.AnalysisPopularity(c.Request.Context(), filter.Kind, filter.Tags, filter.Offset)
+	value, err := a.app.AnalysisPopularity(c.Request.Context(), domain.PopularityFilter(filter))
 	a.respond(c, value, err)
 }
 

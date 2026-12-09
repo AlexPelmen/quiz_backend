@@ -64,6 +64,42 @@ func TestSearchTracksByName(t *testing.T) {
 	}
 }
 
+func TestNewCatalogTags(t *testing.T) {
+	_, uow := testutil.Database(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	router := httpapi.Router(service.New(uow, logger, ""), logger)
+
+	var artist domain.Artist
+
+	decodeResult(t, client(t, router)("POST", "/api/v1/artists", `{"name":"Artist","tags":["rock","live"]}`, 201), &artist)
+
+	for _, resource := range []string{"tracks", "albums"} {
+		t.Run(resource, func(t *testing.T) {
+			call := client(t, router)
+
+			for _, entry := range []struct {
+				name string
+				tags string
+				want []string
+			}{
+				{"Default", "", []string{"rock", "live"}},
+				{"Explicit", `,"tags":["acoustic"]`, []string{"acoustic"}},
+				{"Empty", `,"tags":[]`, []string{}},
+			} {
+				body := fmt.Sprintf(`{"name":%q,"artist_id":%q%s}`, entry.name, artist.ID, entry.tags)
+
+				var item struct{ Tags []string }
+
+				decodeResult(t, call("POST", "/api/v1/"+resource, body, 201), &item)
+
+				if item.Tags == nil || !slices.Equal(item.Tags, entry.want) {
+					t.Fatalf("%s: получили теги %v, ожидали %v", entry.name, item.Tags, entry.want)
+				}
+			}
+		})
+	}
+}
+
 func TestCatalogListsIncludeAllArtists(t *testing.T) {
 	_, uow := testutil.Database(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
