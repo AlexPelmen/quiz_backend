@@ -1,7 +1,8 @@
 # Стенд Music Quiz
 
-Админка и игра доступны по адресу https://2.27.10.161. Caddy автоматически
-выпускает и продлевает сертификат Let's Encrypt для IP. Для этого серверу
+Админка и игра доступны по адресу https://quiz-machine.pro. Запись DNS типа
+`A` для домена указывает на `2.27.10.161`. Caddy автоматически выпускает
+и продлевает сертификаты Let's Encrypt для домена и IP. Для этого серверу
 нужны входящие порты 80 и 443.
 
 Пуш в `master` каждого репозитория запускает GitHub Actions. Backend проходит
@@ -32,7 +33,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:25432:127.0.0.1:15432 quiz-db@2.
 1. Установите Docker Engine с Compose v2 и Buildx, Git, curl и Python 3.
    Создайте каталог `/srv/music-quiz` с владельцем `root` и перенесите туда
    `compose.yaml` и `Caddyfile` из этой папки. Если IP сервера изменился,
-   обновите его в Caddyfile.
+   обновите его в DNS и Caddyfile.
 2. Поместите настроенный backend `.env` в `/srv/music-quiz/app.env` с правами
    `0600`. Создайте `media` с владельцем UID/GID `10001` и `images.env` с
    двумя строками: `API_REVISION=unpublished` и `FRONTEND_REVISION=unpublished`.

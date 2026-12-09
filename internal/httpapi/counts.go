@@ -10,8 +10,6 @@ func (a *api) catalogCount(resource string) gin.HandlerFunc {
 			return
 		}
 
-		p.Name = c.Query("name")
-
 		if resource == "quiz-packs" {
 			p.Status = quizPackStatus(c)
 		}

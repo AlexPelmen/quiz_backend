@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -23,6 +24,45 @@ import (
 	"devkeeper.com/quiz/internal/store"
 	"devkeeper.com/quiz/internal/testutil"
 )
+
+func TestSearchTracksByName(t *testing.T) {
+	_, uow := testutil.Database(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	call := client(t, httpapi.Router(service.New(uow, logger, ""), logger))
+
+	var artist, other domain.Artist
+	decodeResult(t, call("POST", "/api/v1/artists", `{"name":"Alpha"}`, 201), &artist)
+	decodeResult(t, call("POST", "/api/v1/artists", `{"name":"Beta"}`, 201), &other)
+
+	const path = "/api/v1/tracks"
+	for _, track := range []struct {
+		name     string
+		artistID uuid.UUID
+	}{
+		{"A Night Song", artist.ID},
+		{"B Midnight Song", artist.ID},
+		{"C Night Song", other.ID},
+		{"Day Song", artist.ID},
+	} {
+		body := fmt.Sprintf(`{"name":%q,"artist_id":%q}`, track.name, track.artistID)
+		call("POST", path, body, 201)
+	}
+
+	filter := "?name=" + url.QueryEscape("  NIGHT  ") + "&artist_id=" + artist.ID.String()
+	var tracks []domain.TrackWithStatus
+	decodeResult(t, call("GET", path+filter+"&sort=name&limit=1&offset=1", "", 200), &tracks)
+	if len(tracks) != 1 || tracks[0].Name != "B Midnight Song" {
+		t.Fatalf("неверный результат поиска: %+v", tracks)
+	}
+
+	var result struct {
+		Count int `json:"count"`
+	}
+	decodeResult(t, call("GET", path+"/count"+filter, "", 200), &result)
+	if result.Count != 2 {
+		t.Fatalf("число совпадений: получили %d, ожидали 2", result.Count)
+	}
+}
 
 func TestCatalogListsIncludeAllArtists(t *testing.T) {
 	_, uow := testutil.Database(t)

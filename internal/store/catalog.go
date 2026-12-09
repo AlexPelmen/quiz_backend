@@ -426,8 +426,9 @@ func (r TrackRepository) List(ctx context.Context, p domain.Page) ([]domain.Trac
     ) AS artist_names FROM catalog_tracks
         WHERE (artist_id=$3 OR ($3::uuid IS NULL AND `+primaryTrackArtist+`)) AND ($4::uuid IS NULL OR album_id=$4)
         AND ($5='' OR status=$5) AND ($6='' OR audio_status=$6)
+        AND ($7='' OR strpos(lower(name),lower($7))>0)
         ORDER BY `+catalogOrder(p, "created_at DESC,id DESC")+` LIMIT $1 OFFSET $2`,
-		[]any{p.Limit, p.Offset, p.ArtistID, p.AlbumID, p.Status, p.AudioStatus})
+		[]any{p.Limit, p.Offset, p.ArtistID, p.AlbumID, p.Status, p.AudioStatus, p.Name})
 }
 
 // GetWithStatus возвращает трек и состояние его аудиозаписей.

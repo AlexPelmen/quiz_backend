@@ -185,7 +185,7 @@ func requestID(c *gin.Context) (*uuid.UUID, error) {
 func page(c *gin.Context) (domain.Page, error) {
 	p := domain.Page{
 		Limit: 50, Status: c.Query("status"), AudioStatus: c.Query("audio_status"),
-		FileType: c.Query("file_type"), Tag: c.Query("tag"),
+		FileType: c.Query("file_type"), Tag: c.Query("tag"), Name: strings.TrimSpace(c.Query("name")),
 	}
 
 	if raw, present := c.GetQuery("excluded_from_quiz"); present {
@@ -241,7 +241,6 @@ func (a *api) read(resource string) gin.HandlerFunc {
 		}
 
 		if id == nil {
-			p.Name = strings.TrimSpace(c.Query("name"))
 			p.Sort, p.Order = c.Query("sort"), c.Query("order")
 
 			if !validCatalogSort(resource, p) {
